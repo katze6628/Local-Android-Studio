@@ -233,8 +233,8 @@ pub fn copy_wrapper(dir: &Path, tpl: &Path) -> AppResult<()> {
     // Pin the Gradle version for reproducible builds.
     let props = dir.join("gradle/wrapper/gradle-wrapper.properties");
     let text = format!(
-        "distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-{}-bin.zip\nnetworkTimeout=10000\nvalidateDistributionUrl=true\nzipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\n",
-        v::GRADLE);
+        "distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-{}-bin.zip\ndistributionSha256Sum={}\nnetworkTimeout=10000\nvalidateDistributionUrl=true\nzipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\n",
+        v::GRADLE, v::GRADLE_SHA256);
     safe_write(&props, text.as_bytes())?;
     #[cfg(unix)]
     {

@@ -2,6 +2,8 @@
 //! All of these are Apache-2.0 licensed open-source components.
 //! Change them together: AGP needs a minimum Gradle, the Compose compiler plugin must match Kotlin.
 pub const GRADLE: &str = "8.11.1";
+/// SHA-256 of gradle-8.11.1-bin.zip (from gradle.org/release-checksums), so the wrapper refuses a tampered distribution.
+pub const GRADLE_SHA256: &str = "f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6";
 pub const AGP: &str = "8.7.3";
 pub const KOTLIN: &str = "2.1.0";
 pub const COMPILE_SDK: u32 = 35;
