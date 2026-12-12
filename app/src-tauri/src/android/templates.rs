@@ -126,6 +126,12 @@ const TEMPLATES: &[T] = &[
         "entities": [{"name": "Metric", "fields": [f("name", "String", true), f("value", "Double", true), f("unit", "String", false), f("date", "Date", false)]}],
         "screens": [{"id": "Dashboard", "kind": "dashboard", "in_bottom_nav": true}, {"id": "Metrics", "kind": "list", "entity": "Metric", "in_bottom_nav": true, "icon": "List"},
             {"id": "MetricEdit", "kind": "form", "entity": "Metric"}, {"id": "Analytics", "kind": "stats", "in_bottom_nav": true}]}) },
+    T { id: "securenotes", name: "Secure Notes", category: "Notes", description: "Private notes behind an app lock, encrypted on the device. Shows the security features.",
+        style: "minimalist", primary: "#334155", secondary: "#0EA5E9", theme: "system", spec: || json!({
+        "features": ["Private notes", "App lock", "Encrypted storage"],
+        "entities": [{"name": "SecureNote", "fields": [f("title", "String", true), c("category", &["Personal", "Work", "Finance", "Health", "Other"]), f("body", "String", false), f("pinned", "Boolean", false)]}],
+        "screens": [{"id": "Notes", "kind": "list", "entity": "SecureNote", "in_bottom_nav": true, "icon": "Lock"}, {"id": "NoteDetail", "kind": "detail", "entity": "SecureNote"},
+            {"id": "NoteEdit", "kind": "form", "entity": "SecureNote"}, {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
 ];
 
 pub fn list() -> Vec<TemplateInfo> {
@@ -138,9 +144,20 @@ pub fn list() -> Vec<TemplateInfo> {
     }).collect()
 }
 
+/// A template's built-in security/privacy configuration, if it ships with one.
+pub fn template_tech(id: &str) -> Option<crate::android::techconfig::TechConfig> {
+    match id {
+        "securenotes" => Some(crate::android::techconfig::TechConfig {
+            app_lock: "pin_biometric".into(), block_screenshots: true, wipe_after_failures: true, duress_pin: true,
+            ..Default::default()
+        }),
+        _ => None,
+    }
+}
+
 /// Build the spec for a template. `name`/`package` override the defaults.
 pub fn spec(id: &str, name: &str, package: &str) -> Option<AppSpec> {
-    spec_with(id, name, package, None)
+    spec_with(id, name, package, template_tech(id))
 }
 
 /// Template spec with a configuration from the App Configuration Studio (None = recommended).
@@ -167,7 +184,7 @@ pub fn spec_with(id: &str, name: &str, package: &str, tech: Option<crate::androi
 mod tests {
     #[test]
     fn all_templates_normalize_cleanly() {
-        assert_eq!(super::list().len(), 14);
+        assert_eq!(super::list().len(), 15);
         for t in super::list() {
             let s = super::spec(t.id, "", "").unwrap();
             assert!(!s.screens.is_empty(), "{}", t.id);

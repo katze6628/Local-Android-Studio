@@ -416,6 +416,10 @@ pub fn template_spec(id: String, name: String, package: String) -> AppResult<App
     templates::spec(&id, &name, &package).ok_or_else(|| AppError::msg("Unknown template"))
 }
 
+/// A template's built-in security/privacy configuration (so the studio can pre-load it).
+#[tauri::command]
+pub fn template_tech(id: String) -> Option<crate::android::techconfig::TechConfig> { templates::template_tech(&id) }
+
 #[tauri::command]
 pub fn create_from_template(state: State<AppState>, app: AppHandle, id: String, name: String, package: String, tech: Option<crate::android::techconfig::TechConfig>) -> AppResult<String> {
     if let Some(t) = &tech {
@@ -424,6 +428,7 @@ pub fn create_from_template(state: State<AppState>, app: AppHandle, id: String, 
             return Err(AppError::msg(issues.iter().filter(|i| i.level == "error").map(|i| i.message.clone()).collect::<Vec<_>>().join(" ")));
         }
     }
+    let tech = tech.or_else(|| templates::template_tech(&id));
     let spec = templates::spec_with(&id, &name, &package, tech).ok_or_else(|| AppError::msg("Unknown template"))?;
     let prompt = format!("Template: {}", spec.name);
     Ok(spawn_job(&state, &app, move |eng| async move { eng.generate(spec, &prompt, None, false, "debug").await }))

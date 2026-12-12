@@ -52,6 +52,7 @@ export const api = {
   techCatalog: () => invoke<TechCatalog>("tech_catalog"),
   techCheck: (config: TechConfig, mainScreens: number, targetSdk: number) => invoke<{ issues: TechIssue[]; ok: boolean; summary: string }>("tech_check", { config, mainScreens, targetSdk }),
   techBeginner: (mainScreens: number) => invoke<{ config: TechConfig; reasons: string[] }>("tech_beginner", { mainScreens }),
+  templateTech: (id: string) => invoke<TechConfig | null>("template_tech", { id }),
   techProfiles: () => invoke<TechProfile[]>("tech_profiles"),
   techProfileSave: (name: string, description: string, config: TechConfig) => invoke<string>("tech_profile_save", { name, description, config }),
   techProfileDelete: (id: string) => invoke<void>("tech_profile_delete", { id }),

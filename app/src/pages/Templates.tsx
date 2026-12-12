@@ -27,6 +27,11 @@ export default function Templates({ nav }: { nav: Nav }) {
     api.templateSpec(sel.id, name, pkg).then(setSpec).catch(() => setSpec(null));
   }, [sel, name, pkg]);
   useEffect(() => {
+    if (!sel) { setTech(null); return; }
+    // some templates (e.g. Secure Notes) ship with a stronger security configuration
+    api.templateTech(sel.id).then((t) => setTech(t ? { ...t, mode: "advanced", design: "custom" } : null)).catch(() => setTech(null));
+  }, [sel]);
+  useEffect(() => {
     if (!st.result) return;
     if (st.result.status === "ok") nav({ name: "result", report: st.result.data });
     else if (st.result.status !== "cancelled") toast(st.result.message, "err");
@@ -57,7 +62,7 @@ export default function Templates({ nav }: { nav: Nav }) {
       {sel && (
         <Modal wide title={sel.name} onClose={() => setSel(null)} footer={<>
           <button className="btn" onClick={() => spec && nav({ name: "create", templateSpec: spec })}><Wand2 />Customize the specification first</button>
-          <button className="btn primary" disabled={!techOk} onClick={async () => { try { setJob(await api.createFromTemplate(sel.id, name, pkg, tech?.mode === "advanced" ? tech : null)); setSel(null); } catch (e) { toast(errorText(e), "err"); } }}><Hammer />Build APK now</button>
+          <button className="btn primary" disabled={!techOk} onClick={async () => { try { setJob(await api.createFromTemplate(sel.id, name, pkg, tech && tech.mode === "advanced" ? tech : null)); setSel(null); } catch (e) { toast(errorText(e), "err"); } }}><Hammer />Build APK now</button>
         </>}>
           <div className="grid" style={{ gridTemplateColumns: "minmax(0,1fr) 320px" }}>
             <div className="col">
