@@ -16,6 +16,7 @@ pub mod history;
 pub mod project_check;
 pub mod prompts;
 pub mod repair;
+pub mod security_score;
 pub mod signing;
 
 use crate::ai::{extract_code, extract_json, Ai, Message};
@@ -118,6 +119,8 @@ pub struct BuildReport {
     pub quality: project_check::QualityLevel,
     /// Model(s) that wrote and repaired the code.
     pub model: String,
+    /// Privacy & security score, from the configuration and the APK checks.
+    pub security: security_score::SecurityScore,
 }
 
 pub fn hash(s: &str) -> String {
@@ -584,6 +587,7 @@ impl Engine {
             plain: None, repairs: rlog.summary(), repair_log: rlog.entries.clone(),
             project_checks: pre.checks.clone(), risks: pre.risks.clone(),
             quality: project_check::quality_level(outcome.success, false, None, None), model: model_used.clone(),
+            security: security_score::score(spec, &pre.checks),
         };
         let ai_screens = reports.iter().filter(|r| r.source == "ai").count() as i64;
         let fb_screens = reports.iter().filter(|r| r.source == "baseline-fallback").count() as i64;
@@ -679,6 +683,7 @@ impl Engine {
         self.db.set_build_model(&row.id, &model_used, ai_screens, fb_screens, fix_rounds)?;
         let unit = report.tests.iter().find(|t| t.name == "Unit tests").and_then(|t| match t.status.as_str() { "passed" => Some(true), "failed" => Some(false), _ => None });
         report.quality = project_check::quality_level(true, true, unit, None);
+        report.security = security_score::score(spec, &v.checks);
         self.db.set_project_status(project_id, "SUCCESS", Some(&d.apk_path))?;
         report.status = "SUCCESS".into();
         report.message = format!("{} is ready: {}", d.app_name, d.apk_file);

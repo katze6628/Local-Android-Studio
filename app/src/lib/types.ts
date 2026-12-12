@@ -169,6 +169,12 @@ export interface BuildReport {
   risks: { file: string; screen: string; line: number; kind: string; detail: string; plain: string }[];
   quality: { level: string; title: string; explanation: string };
   model: string;
+  security: SecurityScore;
+}
+
+export interface SecurityScore {
+  score: number; max: number; grade: string; summary: string;
+  items: { state: "on" | "off" | "unverified"; label: string; detail: string; points: number; max_points: number }[];
 }
 
 export interface RepairEntry {

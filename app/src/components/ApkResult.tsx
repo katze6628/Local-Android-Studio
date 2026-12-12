@@ -1,8 +1,6 @@
 import { useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import {
-  AlertTriangle, CheckCircle2, CircleDashed, Download, FileArchive, FolderOpen, Hammer, MapPin, MessageSquare, Play, ShieldCheck, Smartphone, Wrench, XCircle,
-} from "lucide-react";
+import { AlertTriangle, CheckCircle2, Circle, CircleDashed, Download, FileArchive, FolderOpen, Hammer, MapPin, MessageSquare, Play, Shield, ShieldCheck, Smartphone, Wrench, XCircle } from "lucide-react";
 import { api, errorText } from "../lib/api";
 import { bytes, duration, androidName } from "../lib/format";
 import type { BuildReport, Check, Device } from "../lib/types";
@@ -76,6 +74,34 @@ function ChecksPanel({ report }: { report: BuildReport }) {
       )}
       {v && <details><summary className="small">App file checks ({v.checks.filter((c) => c.status === "passed").length} passed)</summary>{v.checks.map((c, i) => <CheckRow key={`v${i}`} c={c} />)}</details>}
       {report.tests.map((c, i) => <CheckRow key={`t${i}`} c={c} />)}
+    </div>
+  );
+}
+
+function SecurityScorePanel({ report }: { report: BuildReport }) {
+  const s = report.security;
+  if (!s || s.items.length === 0) return null;
+  const color = s.grade === "A" ? "var(--accent)" : s.grade === "B" ? "var(--accent)" : s.grade === "C" ? "var(--warn)" : "var(--danger)";
+  return (
+    <div className="panel">
+      <h3><Shield size={16} /> Privacy &amp; security</h3>
+      <div className="row" style={{ alignItems: "center", gap: 14, marginBottom: 10 }}>
+        <div style={{ width: 56, height: 56, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 24, fontWeight: 700, color: "#fff", background: color, flex: "none" }}>{s.grade}</div>
+        <div className="grow">
+          <div style={{ fontWeight: 650 }}>{s.score} / 100</div>
+          <div className="small muted">{s.summary} Only protections that are actually in the app count.</div>
+        </div>
+      </div>
+      <div className="col" style={{ gap: 4 }}>
+        {s.items.map((it, i) => (
+          <div key={i} className="row" style={{ alignItems: "flex-start", gap: 8, opacity: it.state === "off" ? 0.5 : 1 }}>
+            {it.state === "on" ? <CheckCircle2 size={15} color="var(--accent)" style={{ flex: "none", marginTop: 2 }} />
+              : it.state === "unverified" ? <AlertTriangle size={15} color="var(--danger)" style={{ flex: "none", marginTop: 2 }} />
+              : <Circle size={15} color="var(--faint)" style={{ flex: "none", marginTop: 2 }} />}
+            <div className="grow"><span style={{ fontSize: 13 }}>{it.label}</span><div className="small muted">{it.detail}</div></div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -187,6 +213,7 @@ export function ApkResult({ report, color, onRebuild, onEdit }: { report: BuildR
       </div>
 
       <Quality report={report} />
+      <SecurityScorePanel report={report} />
       {debug && <div className="panel row" style={{ borderColor: "var(--warn)" }}><AlertTriangle color="var(--warn)" size={18} /><div className="grow small">This version is made <b>for testing</b> on your own phones. To publish it in an app store, make a version “for publishing” in the app's Signing and Build tabs.</div></div>}
 
       <div className="row wrap">
