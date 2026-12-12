@@ -55,6 +55,8 @@ pub struct TechConfig {
     pub wipe_after_failures: bool,
     /// A second "duress" PIN that silently erases everything (needs the app lock).
     pub duress_pin: bool,
+    /// off | 30d | 90d | 365d — automatically delete items older than this.
+    pub retention: String,
 }
 
 impl Default for TechConfig {
@@ -88,6 +90,7 @@ impl Default for TechConfig {
             incognito_keyboard: true,
             wipe_after_failures: false,
             duress_pin: false,
+            retention: "off".into(),
         }
     }
 }
@@ -259,6 +262,20 @@ pub fn catalog() -> Vec<Category> {
                 &["Users see exactly what happens with their data", "Generated from the configuration and checked against the APK"],
                 &["None worth mentioning"]),
         ]},
+        Category { key: "retention", label: "Automatic clean-up", kind: "one", help: "Delete items automatically once they reach a certain age (data minimization).", options: vec![
+            opt("off", "Keep everything", A, "Items stay until the user deletes them.",
+                &["Nothing is lost by itself"],
+                &["Old data keeps piling up on the phone"]),
+            opt("30d", "Delete after 30 days", A, "Items older than 30 days are removed when the app opens.",
+                &["Very little data is ever kept", "Less to lose if the phone is lost"],
+                &["Old items disappear automatically"]),
+            opt("90d", "Delete after 90 days", A, "Items older than 90 days are removed when the app opens.",
+                &["A good balance of history and minimization"],
+                &["Items older than three months disappear"]),
+            opt("365d", "Delete after 1 year", A, "Items older than a year are removed when the app opens.",
+                &["Keeps a year of history, no more"],
+                &["Items older than a year disappear"]),
+        ]},
         Category { key: "app_lock", label: "App lock", kind: "one", help: "Protect the app with its own PIN. It locks every time the app leaves the screen.", options: vec![
             opt("none", "No app lock", A, "The app opens directly; the phone's own screen lock protects it.",
                 &["Fastest to use"],
@@ -275,6 +292,11 @@ pub fn catalog() -> Vec<Category> {
 
 /// Lowest/highest minimum SDK the generator supports and is tested with.
 pub const MIN_SDK_RANGE: (u32, u32) = (24, 35);
+
+/// Retention in days (0 = keep forever).
+pub fn retention_days(c: &TechConfig) -> u32 {
+    match c.retention.as_str() { "30d" => 30, "90d" => 90, "365d" => 365, _ => 0 }
+}
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Issue {
@@ -398,6 +420,7 @@ pub fn sanitize(c: &TechConfig) -> (TechConfig, Vec<String>) {
     if out.multilingual { notes.push("Multiple languages are not available yet; turned off.".into()); out.multilingual = false; }
     if !out.offline { out.offline = true; }
     if !matches!(out.app_lock.as_str(), "none" | "pin" | "pin_biometric") { out.app_lock = "none".into(); }
+    if !matches!(out.retention.as_str(), "off" | "30d" | "90d" | "365d") { out.retention = "off".into(); }
     if out.app_lock == "none" && (out.wipe_after_failures || out.duress_pin) {
         notes.push("Erase-after-wrong-PINs and the duress PIN need the app lock; they were turned off.".into());
         out.wipe_after_failures = false;
@@ -463,6 +486,7 @@ pub fn describe(c: &TechConfig) -> String {
     if c.incognito_keyboard { privacy.push("incognito keyboard"); }
     if c.wipe_after_failures { privacy.push("erase after 10 wrong PINs"); }
     if c.duress_pin { privacy.push("duress PIN"); }
+    match c.retention.as_str() { "30d" => privacy.push("auto-delete after 30 days"), "90d" => privacy.push("auto-delete after 90 days"), "365d" => privacy.push("auto-delete after 1 year"), _ => {} }
     format!("{} + {}, storage: {}, architecture: {}, minimum API {}, design: {}, navigation: {}, tests: {}, dark mode: {}, privacy: {}",
         label("language", &c.language), label("ui", &c.ui), label("storage", &c.storage), label("architecture", &c.architecture),
         c.min_sdk, label("design", &c.design), label("navigation", &c.navigation),

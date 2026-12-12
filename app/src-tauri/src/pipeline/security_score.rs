@@ -69,6 +69,7 @@ pub fn score(spec: &AppSpec, checks: &[Check]) -> SecurityScore {
     add("Duress PIN", t.duress_pin, 2, None, "A duress PIN silently erases data", "");
     add("No special permissions", spec.permissions.is_empty(), 5, None, "No location, camera, contacts or files", "The app requests permissions");
     add("Verifiable build", t.privacy_report, 3, None, "SBOM and APK hash provided", "");
+    add("Automatic clean-up", crate::android::techconfig::retention_days(t) > 0, 3, None, "Old items are deleted automatically", "");
 
     let max: u32 = items.iter().map(|i| i.max_points).sum();
     let got: u32 = items.iter().map(|i| i.points).sum();

@@ -505,6 +505,7 @@ pub fn privacy_lines(spec: &AppSpec) -> Vec<String> {
     if t.wipe_after_failures { v.push("After 10 wrong PINs everything is erased.".into()); }
     if t.block_screenshots { v.push("Screenshots and screen recordings are blocked.".into()); }
     if t.incognito_keyboard { v.push("The keyboard is asked not to learn what you type.".into()); }
+    match crate::android::techconfig::retention_days(t) { 0 => {}, d => v.push(format!("Items older than {d} days are deleted automatically.")) }
     v.push("No trackers, analytics or ads.".into());
     if spec.permissions.is_empty() { v.push("No access to location, camera, contacts or files.".into()); }
     v

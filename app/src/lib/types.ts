@@ -239,7 +239,7 @@ export interface TechConfig {
   unit_tests: boolean; ui_tests: boolean; offline: boolean; api: boolean; multilingual: boolean; dark_mode: boolean;
   encrypt_data: boolean; no_backup: boolean; no_network: boolean; wipe_button: boolean; privacy_report: boolean;
   app_lock: string; block_screenshots: boolean; hardened: boolean; incognito_keyboard: boolean;
-  wipe_after_failures: boolean; duress_pin: boolean;
+  wipe_after_failures: boolean; duress_pin: boolean; retention: string;
 }
 export interface TechOption { id: string; label: string; status: "available" | "planned"; summary: string; pros: string[]; cons: string[] }
 export interface TechCategory { key: string; label: string; help: string; kind: "one" | "many" | "number"; options: TechOption[] }

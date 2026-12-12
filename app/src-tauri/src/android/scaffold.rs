@@ -992,7 +992,8 @@ fn repository(spec: &AppSpec, e: &Entity) -> String {
     } else {
         "Stores {{E}} items in a JSON file in the app's private storage, so they survive app restarts."
     };
-    fill(&REPOSITORY.replace("{{DOC}}", doc), &[("PKG", &spec.package), ("E", &e.name), ("FILE", &file), ("PERSIST", persist), ("ENCRYPT", encrypt)])
+    let retention = crate::android::techconfig::retention_days(&spec.tech).to_string();
+    fill(&REPOSITORY.replace("{{DOC}}", doc), &[("PKG", &spec.package), ("E", &e.name), ("FILE", &file), ("PERSIST", persist), ("ENCRYPT", encrypt), ("RETENTION", &retention)])
 }
 
 const REPOSITORY: &str = r#"package {{PKG}}.data
@@ -1016,6 +1017,8 @@ class {{E}}Repository(context: Context) {
     private val persistent = {{PERSIST}}
     /** true when the configuration asks for encrypted storage. */
     private val encrypted = {{ENCRYPT}}
+    /** Items older than this many days are deleted automatically (0 = keep forever). */
+    private val retentionDays = {{RETENTION}}
     private val _items = MutableStateFlow(load())
     val items: StateFlow<List<{{E}}>> = _items.asStateFlow()
 
@@ -1057,9 +1060,15 @@ class {{E}}Repository(context: Context) {
             val wasEncrypted = Crypto.isEncrypted(bytes)
             val text = if (wasEncrypted) String(Crypto.decrypt(bytes), Charsets.UTF_8) else String(bytes, Charsets.UTF_8)
             val array = JSONArray(text)
-            val list = (0 until array.length()).map { {{E}}.fromJson(array.getJSONObject(it)) }
+            var list = (0 until array.length()).map { {{E}}.fromJson(array.getJSONObject(it)) }
+            // Automatic clean-up: drop items older than the retention period.
+            if (retentionDays > 0) {
+                val cutoff = System.currentTimeMillis() - retentionDays.toLong() * 24L * 60L * 60L * 1000L
+                val kept = list.filter { it.createdAt >= cutoff }
+                if (kept.size != list.size) { list = kept; write(list) }
+            }
             // Data saved before encryption was switched on is encrypted now.
-            if (encrypted && !wasEncrypted) write(list)
+            else if (encrypted && !wasEncrypted) write(list)
             list
         } catch (e: Exception) {
             // Unreadable (for example the key was removed): keep the file aside instead of overwriting it.
@@ -2068,6 +2077,20 @@ fn persistence_test(spec: &AppSpec) -> String {
     }}
 "#, lower = crate::android::spec::lower_camel(&e.name), e = e.name, args = args.join(", ")));
             continue;
+        }
+        if crate::android::techconfig::retention_days(&spec.tech) > 0 {
+            let days = crate::android::techconfig::retention_days(&spec.tech);
+            tests.push_str(&format!(r#"
+    @Test
+    fun {lower}OldItemsAreDeleted() {{
+        val repo = {e}Repository(context)
+        repo.clear()
+        val old = System.currentTimeMillis() - ({days}L + 1L) * 24L * 60L * 60L * 1000L
+        repo.add({e}({args}, createdAt = old))
+        repo.awaitWrites()
+        assertTrue("items older than {days} days must be removed on reopen", {e}Repository(context).all().isEmpty())
+    }}
+"#, lower = crate::android::spec::lower_camel(&e.name), e = e.name, args = args.join(", "), days = days));
         }
         tests.push_str(&format!(r#"
     @Test

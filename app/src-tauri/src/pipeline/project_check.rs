@@ -272,8 +272,11 @@ pub fn config_check(dir: &Path, spec: &AppSpec) -> Check {
     }
     if spec.tech.storage != "none" {
         let want = if t.encrypt_data { "encrypted = true" } else { "encrypted = false" };
+        let want_ret = format!("retentionDays = {}", crate::android::techconfig::retention_days(t));
         for e in &spec.entities {
-            if !read(dir, &format!("{root}/data/{}Repository.kt", e.name)).contains(want) { bad.push(format!("{}Repository does not match 'encrypted storage: {}'", e.name, t.encrypt_data)); }
+            let repo = read(dir, &format!("{root}/data/{}Repository.kt", e.name));
+            if !repo.contains(want) { bad.push(format!("{}Repository does not match 'encrypted storage: {}'", e.name, t.encrypt_data)); }
+            if !repo.contains(&want_ret) { bad.push(format!("{}Repository does not match the clean-up setting", e.name)); }
         }
     }
     let settings_code: String = spec.screens.iter().filter(|s| s.kind == "settings").map(|s| read(dir, &screen_file(spec, &s.id))).collect();
