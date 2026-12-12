@@ -1,7 +1,7 @@
 # Acceptance tests — status
 
 This file records what has actually been executed, where, and what has not. Nothing is marked as passed unless it ran.
-Last update: 2026-12-12 (version 0.3.0).
+Last update: 2026-12-12 (version 0.3.0, security & privacy update).
 
 | Test | Status | Evidence / limitation |
 |---|---|---|
@@ -54,3 +54,27 @@ On GitHub: **Actions › AI end-to-end › Run workflow** runs Test C, D and E w
 | Generated project follows the configuration | ✅ (unit level) / CI | Rust test generates every template with five configurations and requires "Project matches the chosen configuration"; CI builds five variants with real Gradle and checks the same report entry (all five passed for commit 14a3e62) |
 | Variants run on a device | ✅ | CI run for commit 76e4903: all 14 templates and all 5 configuration variants installed, started and survived 500 random inputs; the generated UI test (every main screen opened via bottom bar, drawer or tabs) and the storage tests passed for every configuration that includes UI tests (17 apps); the 2 variants without UI tests were correctly skipped |
 | The AI respects the configuration | ✅ (mock) | Contract states the configuration as rules; violating screens are repaired or replaced (unit test `configuration_violations_are_found_and_stale_files_removed`); not yet run with a real model |
+
+## Security & privacy (v0.3 hardening) — verification
+
+All verified in CI run on the `main` branch (26 apps on an Android 34 emulator, plus APK scans):
+
+| Protection | How it was verified | Result |
+|---|---|---|
+| Encrypted storage (Keystore AES-256-GCM) | Instrumented test reads the raw file and asserts it is not plaintext | ✅ |
+| No internet access | APK permission scan (aapt2) | ✅ |
+| No trackers/ads/Play Services | 20 code signatures scanned in every APK's DEX | ✅ |
+| No backups | compiled-manifest check (allowBackup=false + extraction rules) | ✅ |
+| App lock (PIN / PIN+biometric) | UI test: wrong PIN fails, app re-locks when backgrounded | ✅ |
+| Duress PIN erases data | UI test on the Secure Notes template and Maximum Privacy variant | ✅ |
+| Erase after wrong PINs | PIN Lock variant built and run | ✅ |
+| Block screenshots (FLAG_SECURE) | UI test asserts the flag is set | ✅ |
+| Minimal attack surface | UI test (tapjacking filter) + manifest/APK checks | ✅ |
+| Automatic clean-up (retention) | Instrumented test: an old item is gone after reopening | ✅ (Retention variant) |
+| R8 release: shrink + log stripping | CI builds a signed release, checks mapping.txt and no android.util.Log in the DEX | ✅ |
+| Reproducible build | CI builds the same source twice from different folders and compares | ✅ (identical apart from signature) |
+| Pinned Gradle distribution checksum | every CI build downloads Gradle and verifies distributionSha256Sum | ✅ |
+| SBOM + APK SHA-256 | generated per build, shown on the result screen | ✅ |
+
+The Secure Notes template (PIN+fingerprint, duress, erase-after-wrong-PINs, encrypted) builds and passes on the
+emulator, demonstrating the full stack end to end.

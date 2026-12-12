@@ -6,7 +6,7 @@
 //!   local-android-studio cli build <project-id-or-dir> [--build debug]
 //!   local-android-studio cli modify <project-id-or-dir> "<request>"     (AI change, then rebuild)
 //!   local-android-studio cli benchmark <model> [--with-build]            (measure a local model)
-//!   local-android-studio cli validate <file.apk> <package>
+//!   local-android-studio cli validate <file.apk> <package>   (validity + privacy audit: permissions, trackers, hash)
 //!   local-android-studio cli templates
 //!   local-android-studio cli check
 //!
@@ -212,10 +212,24 @@ pub fn main(args: Vec<String>) -> i32 {
             }
             "validate" => {
                 let (Some(apk), Some(pkg)) = (args.get(1), args.get(2)) else { eprintln!("usage: cli validate <file.apk> <package>"); return 2 };
-                let v = crate::pipeline::apk::validate(&PathBuf::from(apk), pkg, &config::load()).await;
+                let path = PathBuf::from(apk);
+                let v = crate::pipeline::apk::validate(&path, pkg, &config::load()).await;
                 for c in &v.checks { eprintln!("[{}] {} {}", c.status, c.name, c.detail); }
+                // Privacy audit of any APK: permissions it requests and tracker signatures in its code.
+                eprintln!("\n-- Privacy audit --");
+                if v.info.permissions.is_empty() {
+                    eprintln!("[ok] Requests no permissions");
+                } else {
+                    eprintln!("Permissions requested: {}", v.info.permissions.iter().map(|p| p.trim_start_matches("android.permission.")).collect::<Vec<_>>().join(", "));
+                }
+                match crate::pipeline::apk::scan_trackers(&path) {
+                    Some(t) if t.is_empty() => eprintln!("[ok] No known trackers, ads or Google Play Services"),
+                    Some(t) => eprintln!("[warning] Tracker/SDK signatures found: {}", t.join(", ")),
+                    None => eprintln!("[skipped] Could not scan the app code for trackers"),
+                }
+                if let Ok(h) = crate::pipeline::deliver::sha256_file(&path) { eprintln!("SHA-256: {h}"); }
                 let ok = v.valid;
-                finish(serde_json::to_value(v).unwrap(), ok)
+                finish(serde_json::json!({"validation": v, "trackers": crate::pipeline::apk::scan_trackers(&path)}), ok)
             }
             "check" => {
                 let s = config::load();
