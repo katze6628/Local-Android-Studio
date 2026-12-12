@@ -32,6 +32,18 @@ pub fn load_spec(dir: &Path) -> AppResult<AppSpec> {
 }
 
 impl Engine {
+    /// Compiler errors of the last build of a project, if that build failed.
+    pub fn last_build_errors(&self, project_id: &str, dir: &Path) -> Vec<crate::pipeline::gradle::BuildError> {
+        let Ok(builds) = self.db.builds(Some(project_id), 1) else { return vec![] };
+        let Some(b) = builds.first() else { return vec![] };
+        if b.status != "FAILED" { return vec![]; }
+        let Some(log) = b.log_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) else { return vec![] };
+        // only the last attempt matters
+        let last = log.rsplit("===== Build attempt").next().unwrap_or(&log).to_string();
+        let rr = crate::runner::RunResult { code: Some(1), output: last, timed_out: false, cancelled: false };
+        crate::pipeline::gradle::analyze(dir, &rr).errors
+    }
+
     pub async fn modify(&self, project_id: &str, request: &str) -> AppResult<EditResult> {
         let row = self.db.project(project_id)?.ok_or_else(|| AppError::msg("Unknown project"))?;
         let dir = std::path::PathBuf::from(&row.path);
@@ -39,9 +51,13 @@ impl Engine {
         let ai = self.ai()?;
         self.stage("analysis", "running", "Planning the change");
         let screens: Vec<String> = old.screens.iter().map(|s| format!("{} ({}, {})", s.id, s.kind, s.title)).collect();
+        // Errors of the most recent failed build, so "fix the build errors" works.
+        let last_errors = self.last_build_errors(project_id, &dir);
+        let err_text: String = last_errors.iter().take(30).map(|e| format!("{}:{} {}\n", e.file.clone().unwrap_or_default(), e.line.unwrap_or(0), e.message)).collect();
         let plan = self.ask_json(&ai, "analysis", vec![
             Message::system(prompts::EDIT_PLAN_SYSTEM),
-            Message::user(format!("CURRENT SPECIFICATION:\n{}\n\nSCREENS: {}\n\nUSER REQUEST: {request}", serde_json::to_string(&old)?, screens.join(", "))),
+            Message::user(format!("CURRENT SPECIFICATION:\n{}\n\nSCREENS: {}\n{}\nUSER REQUEST: {request}", serde_json::to_string(&old)?, screens.join(", "),
+                if err_text.is_empty() { String::new() } else { format!("\nERRORS OF THE LAST BUILD:\n{err_text}") })),
         ]).await?;
         let summary = plan["summary"].as_str().unwrap_or("").to_string();
         let answer = plan["answer"].as_str().unwrap_or("").to_string();
@@ -89,6 +105,21 @@ impl Engine {
             spec.screen(&id).is_some().then(|| (id, m["instructions"].as_str().unwrap_or(request).to_string()))
         }).collect();
         modify.retain(|(id, _)| !new_ids.contains(id));
+        // Screens with compiler errors from the last build are always included, with the exact errors.
+        let wants_fix = { let r = request.to_lowercase(); ["fix", "error", "build", "compile", "repair", "fout", "herstel"].iter().any(|k| r.contains(k)) };
+        if wants_fix {
+            for e in &last_errors {
+                let Some(f) = &e.file else { continue };
+                if !f.contains("/ui/screens/") { continue; }
+                let id = f.rsplit('/').next().unwrap_or("").trim_end_matches("Screen.kt").to_string();
+                if spec.screen(&id).is_none() { continue; }
+                let line = format!("Fix the compiler error at line {}: {}", e.line.unwrap_or(0), e.message);
+                match modify.iter_mut().find(|(m, _)| m == &id) {
+                    Some((_, ins)) => { if !ins.contains(&line) { ins.push_str("\n"); ins.push_str(&line); } }
+                    None => modify.push((id, line)),
+                }
+            }
+        }
         if !new_ids.is_empty() || !modify.is_empty() {
             self.stage("implementation", "running", format!("{} new and {} changed screens", new_ids.len(), modify.len()));
         }

@@ -457,7 +457,8 @@ impl Engine {
         report.validation = Some(v.clone());
         row.validation = serde_json::to_value(&v)?;
         if !v.valid {
-            let failed: Vec<String> = v.checks.iter().filter(|c| c.status != "passed").map(|c| format!("{}: {}", c.name, c.detail)).collect();
+            let failed: Vec<String> = v.checks.iter().filter(|c| c.status == "failed" || (c.status == "skipped" && !c.name.starts_with("JAR")))
+                .map(|c| format!("{}: {}", c.name, c.detail)).collect();
             report.message = format!("The build produced a file, but it could not be verified as a valid APK:\n{}", failed.join("\n"));
             self.stage("apk", "failed", report.message.clone());
             row.message = report.message.clone();

@@ -1,0 +1,123 @@
+//! Headless command line, using exactly the same engine as the desktop app.
+//!
+//!   local-android-studio cli template <id> [--name NAME] [--package PKG] [--build debug|release|bundle]
+//!   local-android-studio cli generate "<prompt>" [--build debug]        (needs a configured local AI model)
+//!   local-android-studio cli build <project-id-or-dir> [--build debug]
+//!   local-android-studio cli validate <file.apk> <package>
+//!   local-android-studio cli templates
+//!   local-android-studio cli check
+//!
+//! Progress goes to stderr, the final report as JSON to stdout. The exit code is 0 only when a valid,
+//! verified APK was produced (or the check passed).
+use crate::android::{spec::UserConfig, templates};
+use crate::config;
+use crate::db::Db;
+use crate::pipeline::{edit::load_spec, Engine, Event};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+fn arg(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+fn engine() -> Engine {
+    let settings = config::load();
+    let db = Arc::new(Db::open_default().unwrap_or_else(|e| { eprintln!("database: {e}"); std::process::exit(2) }));
+    let _ = std::fs::create_dir_all(&settings.projects_dir);
+    let _ = std::fs::create_dir_all(&settings.builds_dir);
+    let quiet_build = std::env::var("LAS_QUIET").is_ok();
+    Engine {
+        settings,
+        db,
+        emit: Arc::new(move |e: Event| match e.kind.as_str() {
+            "stage" => eprintln!("[{:<14}] {:<8} {}", e.stage, e.status, e.message),
+            "notice" => eprintln!("[{:<14}] warning  {}", e.stage, e.message),
+            "log" if !quiet_build || !e.message.starts_with('>') => eprintln!("    {}", e.message),
+            _ => {}
+        }),
+        job: "cli".into(),
+        cancel: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+fn finish(report: serde_json::Value, ok: bool) -> i32 {
+    println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    if ok { 0 } else { 1 }
+}
+
+pub fn main(args: Vec<String>) -> i32 {
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+    rt.block_on(async move {
+        let cmd = args.first().map(String::as_str).unwrap_or("");
+        let build_type = arg(&args, "--build").unwrap_or_else(|| "debug".into());
+        match cmd {
+            "templates" => {
+                for t in templates::list() { println!("{:<14} {:<18} {}", t.id, t.name, t.description); }
+                0
+            }
+            "template" => {
+                let Some(id) = args.get(1) else { eprintln!("usage: cli template <id>"); return 2 };
+                let name = arg(&args, "--name").unwrap_or_default();
+                let pkg = arg(&args, "--package").unwrap_or_default();
+                let Some(spec) = templates::spec(id, &name, &pkg) else { eprintln!("unknown template {id}"); return 2 };
+                let eng = engine();
+                match eng.generate(spec, &format!("Template {id}"), None, false, &build_type).await {
+                    Ok(r) => { let ok = r.status == "SUCCESS"; finish(serde_json::to_value(r).unwrap(), ok) }
+                    Err(e) => { eprintln!("error: {e}"); 1 }
+                }
+            }
+            "generate" => {
+                let Some(prompt) = args.get(1) else { eprintln!("usage: cli generate \"<prompt>\""); return 2 };
+                let eng = engine();
+                let p = match eng.propose_spec(prompt, &UserConfig::default()).await { Ok(p) => p, Err(e) => { eprintln!("error: {e}"); return 1 } };
+                for q in &p.questions { eprintln!("question from the AI (continuing with defaults): {q}"); }
+                match eng.generate(p.spec, prompt, None, true, &build_type).await {
+                    Ok(r) => { let ok = r.status == "SUCCESS"; finish(serde_json::to_value(r).unwrap(), ok) }
+                    Err(e) => { eprintln!("error: {e}"); 1 }
+                }
+            }
+            "build" => {
+                let Some(target) = args.get(1) else { eprintln!("usage: cli build <project-id-or-dir>"); return 2 };
+                let eng = engine();
+                let (id, dir) = match eng.db.project(target) {
+                    Ok(Some(p)) => (p.id, PathBuf::from(p.path)),
+                    _ => {
+                        let d = PathBuf::from(target);
+                        let found = eng.db.projects().ok().and_then(|ps| ps.into_iter().find(|p| PathBuf::from(&p.path) == d));
+                        match found { Some(p) => (p.id, d), None => { eprintln!("unknown project {target}"); return 2 } }
+                    }
+                };
+                let spec = match load_spec(&dir) { Ok(s) => s, Err(e) => { eprintln!("{e}"); return 2 } };
+                match eng.build_and_deliver(&id, &dir, &spec, &build_type, true, HashMap::new(), vec![], vec![]).await {
+                    Ok(r) => { let ok = r.status == "SUCCESS"; finish(serde_json::to_value(r).unwrap(), ok) }
+                    Err(e) => { eprintln!("error: {e}"); 1 }
+                }
+            }
+            "validate" => {
+                let (Some(apk), Some(pkg)) = (args.get(1), args.get(2)) else { eprintln!("usage: cli validate <file.apk> <package>"); return 2 };
+                let v = crate::pipeline::apk::validate(&PathBuf::from(apk), pkg, &config::load()).await;
+                for c in &v.checks { eprintln!("[{}] {} {}", c.status, c.name, c.detail); }
+                let ok = v.valid;
+                finish(serde_json::to_value(v).unwrap(), ok)
+            }
+            "check" => {
+                let s = config::load();
+                let checks = crate::environment::toolchain_status(&s).await;
+                let mut ok = true;
+                for c in &checks {
+                    eprintln!("[{}] {} — {}", if c.ok { "ok" } else { "missing" }, c.name, c.detail);
+                    if !c.ok && !c.name.contains("optional") { ok = false; }
+                }
+                let providers = crate::ai::detect(&s).await;
+                for p in &providers { eprintln!("[{}] {} {}", if p.reachable { "ok" } else { "--" }, p.name, p.url); }
+                finish(serde_json::json!({"toolchain": checks, "providers": providers}), ok)
+            }
+            _ => {
+                eprintln!("commands: templates | template <id> | generate \"<prompt>\" | build <project> | validate <apk> <package> | check");
+                2
+            }
+        }
+    })
+}

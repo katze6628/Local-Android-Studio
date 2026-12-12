@@ -2,6 +2,7 @@
 //! Copyright (C) 2026 katze6628 and contributors. Licensed under the GNU GPL v3 or later.
 pub mod ai;
 pub mod android;
+pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod db;

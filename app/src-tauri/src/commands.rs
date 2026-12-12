@@ -6,7 +6,7 @@ use crate::config::{self, Settings};
 use crate::db::Db;
 use crate::environment;
 use crate::error::{AppError, AppResult};
-use crate::pipeline::{self, device, edit::load_spec, history, signing, Emit, Engine, Event};
+use crate::pipeline::{device, edit::load_spec, history, signing, Emit, Engine, Event};
 use crate::security::{allowed_project_file, inside, safe_write};
 use serde::Serialize;
 use serde_json::{json, Value};
