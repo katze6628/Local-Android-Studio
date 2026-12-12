@@ -30,6 +30,10 @@ struct T {
 }
 
 fn f(name: &str, ty: &str, req: bool) -> Value { json!({"name": name, "type": ty, "required": req}) }
+/// A choice field: one of a few fixed values.
+fn c(name: &str, options: &[&str]) -> Value { json!({"name": name, "type": "Choice", "options": options}) }
+/// A relation field: points to an item of another entity.
+fn r(name: &str, target: &str, req: bool) -> Value { json!({"name": name, "type": "Relation", "target": target, "required": req}) }
 
 const TEMPLATES: &[T] = &[
     T { id: "fitness", name: "Fitness Tracker", category: "Fitness", description: "Log workouts with duration and calories, see weekly statistics and progress.",
@@ -41,14 +45,14 @@ const TEMPLATES: &[T] = &[
     T { id: "finance", name: "Expense Tracker", category: "Finance", description: "Track expenses by category with totals, averages and a 7-day chart.",
         style: "modern_saas", primary: "#0F766E", secondary: "#F59E0B", theme: "system", spec: || json!({
         "features": ["Transactions", "Categories", "Spending statistics"],
-        "entities": [{"name": "Expense", "fields": [f("description", "String", true), f("category", "String", false), f("amount", "Double", true), f("date", "Date", false)]}],
+        "entities": [{"name": "Expense", "fields": [f("description", "String", true), c("category", &["Groceries", "Transport", "Housing", "Fun", "Health", "Other"]), f("amount", "Double", true), f("date", "Date", false)]}],
         "screens": [{"id": "Dashboard", "kind": "dashboard", "in_bottom_nav": true}, {"id": "Transactions", "kind": "list", "entity": "Expense", "in_bottom_nav": true, "icon": "List"},
             {"id": "ExpenseEdit", "kind": "form", "entity": "Expense"}, {"id": "Statistics", "kind": "stats", "in_bottom_nav": true}, {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
     T { id: "ecommerce", name: "Shop Catalog", category: "E-commerce", description: "Product catalog with prices and stock plus a shopping cart, stored locally.",
         style: "material_you", primary: "#7C3AED", secondary: "#EC4899", theme: "system", spec: || json!({
         "features": ["Product catalog", "Shopping cart"],
         "entities": [{"name": "Product", "fields": [f("name", "String", true), f("description", "String", false), f("price", "Double", true), f("stock", "Int", false)]},
-                     {"name": "CartLine", "fields": [f("product", "String", true), f("quantity", "Int", true), f("price", "Double", false), f("ordered", "Boolean", false)]}],
+                     {"name": "CartLine", "fields": [r("product", "Product", true), f("quantity", "Int", true), f("price", "Double", false), f("ordered", "Boolean", false)]}],
         "screens": [{"id": "Shop", "kind": "dashboard", "in_bottom_nav": true, "icon": "Home"}, {"id": "Products", "kind": "list", "entity": "Product", "in_bottom_nav": true, "icon": "List"},
             {"id": "ProductEdit", "kind": "form", "entity": "Product"}, {"id": "Cart", "kind": "list", "entity": "CartLine", "in_bottom_nav": true, "icon": "ShoppingCart"},
             {"id": "CartLineEdit", "kind": "form", "entity": "CartLine"}, {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
@@ -56,8 +60,8 @@ const TEMPLATES: &[T] = &[
         style: "ios", primary: "#007AFF", secondary: "#34C759", theme: "system", spec: || json!({
         "features": ["Conversations", "Messages"],
         "entities": [{"name": "Conversation", "fields": [f("title", "String", true), f("participant", "String", false), f("pinned", "Boolean", false)]},
-                     {"name": "ChatMessage", "fields": [f("text", "String", true), f("conversation", "String", false), f("fromMe", "Boolean", false), f("sentAt", "Date", false)]}],
-        "screens": [{"id": "Conversations", "kind": "list", "entity": "Conversation", "in_bottom_nav": true, "icon": "Email"}, {"id": "ConversationEdit", "kind": "form", "entity": "Conversation"},
+                     {"name": "ChatMessage", "fields": [f("text", "String", true), r("conversation", "Conversation", false), f("fromMe", "Boolean", false), f("sentAt", "Date", false)]}],
+        "screens": [{"id": "Conversations", "kind": "list", "entity": "Conversation", "in_bottom_nav": true, "icon": "Email"}, {"id": "ConversationDetail", "kind": "detail", "entity": "Conversation"}, {"id": "ConversationEdit", "kind": "form", "entity": "Conversation"},
             {"id": "Messages", "kind": "list", "entity": "ChatMessage", "in_bottom_nav": true, "icon": "Send"}, {"id": "MessageEdit", "kind": "form", "entity": "ChatMessage"},
             {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
     T { id: "social", name: "Social Feed", category: "Social media", description: "A personal post feed with likes and a profile; local accounts.",
@@ -75,7 +79,7 @@ const TEMPLATES: &[T] = &[
     T { id: "todo", name: "To-Do", category: "To-do", description: "Tasks with due dates, completion, filters and a dashboard.",
         style: "material3", primary: "#6750A4", secondary: "#625B71", theme: "dark", spec: || json!({
         "features": ["Add, edit and delete tasks", "Mark tasks completed", "Filter tasks", "Dashboard"],
-        "entities": [{"name": "Task", "fields": [f("title", "String", true), f("notes", "String", false), f("done", "Boolean", false), f("dueDate", "Date", false), f("priority", "Int", false)]}],
+        "entities": [{"name": "Task", "fields": [f("title", "String", true), f("notes", "String", false), f("done", "Boolean", false), f("dueDate", "Date", false), c("priority", &["Low", "Medium", "High"])]}],
         "screens": [{"id": "Dashboard", "kind": "dashboard", "in_bottom_nav": true}, {"id": "Tasks", "kind": "list", "entity": "Task", "in_bottom_nav": true, "icon": "CheckCircle"},
             {"id": "TaskEdit", "kind": "form", "entity": "Task"}, {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
     T { id: "weather", name: "Weather Journal", category: "Weather", description: "Log local weather observations (temperature, conditions, rain) and see trends. Works offline; no weather service.",
@@ -94,8 +98,8 @@ const TEMPLATES: &[T] = &[
         style: "dashboard", primary: "#2563EB", secondary: "#10B981", theme: "system", spec: || json!({
         "features": ["Projects", "Time entries", "Weekly overview"],
         "entities": [{"name": "Project", "fields": [f("name", "String", true), f("client", "String", false), f("finished", "Boolean", false)]},
-                     {"name": "TimeEntry", "fields": [f("description", "String", true), f("project", "String", false), f("hours", "Double", true), f("date", "Date", false)]}],
-        "screens": [{"id": "Overview", "kind": "dashboard", "in_bottom_nav": true}, {"id": "Projects", "kind": "list", "entity": "Project", "in_bottom_nav": true, "icon": "Build"},
+                     {"name": "TimeEntry", "fields": [f("description", "String", true), r("project", "Project", true), f("hours", "Double", true), f("date", "Date", false)]}],
+        "screens": [{"id": "Overview", "kind": "dashboard", "in_bottom_nav": true}, {"id": "Projects", "kind": "list", "entity": "Project", "in_bottom_nav": true, "icon": "Build"}, {"id": "ProjectDetail", "kind": "detail", "entity": "Project"},
             {"id": "ProjectEdit", "kind": "form", "entity": "Project"}, {"id": "Time", "kind": "list", "entity": "TimeEntry", "in_bottom_nav": true, "icon": "DateRange"},
             {"id": "TimeEntryEdit", "kind": "form", "entity": "TimeEntry"}, {"id": "Reports", "kind": "stats", "in_bottom_nav": true}]}) },
     T { id: "habits", name: "Habit Tracker", category: "Habit tracking", description: "Daily habits with check-offs, streak goals and statistics.",
@@ -113,7 +117,7 @@ const TEMPLATES: &[T] = &[
     T { id: "recipes", name: "Recipes", category: "Recipes", description: "Recipe collection with ingredients, instructions, time and favourites.",
         style: "ios", primary: "#EA580C", secondary: "#65A30D", theme: "light", spec: || json!({
         "features": ["Recipes", "Favourites"],
-        "entities": [{"name": "Recipe", "fields": [f("name", "String", true), f("ingredients", "String", false), f("instructions", "String", false), f("minutes", "Int", false), f("servings", "Int", false), f("favorite", "Boolean", false)]}],
+        "entities": [{"name": "Recipe", "fields": [f("name", "String", true), c("category", &["Breakfast", "Lunch", "Dinner", "Dessert", "Snack"]), f("ingredients", "String", false), f("instructions", "String", false), f("minutes", "Int", false), f("servings", "Int", false), f("favorite", "Boolean", false)]}],
         "screens": [{"id": "Recipes", "kind": "list", "entity": "Recipe", "in_bottom_nav": true, "icon": "Favorite"}, {"id": "RecipeDetail", "kind": "detail", "entity": "Recipe"},
             {"id": "RecipeEdit", "kind": "form", "entity": "Recipe"}, {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
     T { id: "dashboard", name: "KPI Dashboard", category: "Dashboard", description: "Record metrics and watch totals, averages and daily charts.",

@@ -93,7 +93,13 @@ export interface DesignTokens {
 
 export interface DesignStyle { id: string; name: string; description: string; tokens: DesignTokens }
 
-export interface Field { name: string; type: string; required: boolean; label: string }
+export interface Field {
+  name: string; type: string; required: boolean; label: string;
+  /** Choice fields: the allowed values. */
+  options?: string[];
+  /** Relation fields: the entity this field points to. */
+  target?: string | null;
+}
 export interface Entity { name: string; fields: Field[] }
 export interface Screen {
   id: string; title: string; description: string; kind: string; entity?: string | null;

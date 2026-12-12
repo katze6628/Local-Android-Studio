@@ -51,7 +51,58 @@ fn bool_field(e: &Entity) -> Option<&Field> {
     e.fields.iter().find(|f| f.ty == "Boolean")
 }
 
-fn subtitle_expr(e: &Entity, var: &str) -> String {
+fn choice_field(e: &Entity) -> Option<&Field> {
+    e.fields.iter().find(|f| f.ty == "Choice")
+}
+
+fn kt_list(items: &[String]) -> String {
+    format!("listOf({})", items.iter().map(|x| kt_string(x)).collect::<Vec<_>>().join(", "))
+}
+
+/// Kotlin expression with the display name of the item a relation field points to.
+fn relation_name(spec: &AppSpec, f: &Field, var: &str) -> String {
+    relation_name_or(spec, f, var, "—")
+}
+
+fn relation_name_or(spec: &AppSpec, f: &Field, var: &str, fallback: &str) -> String {
+    let Some(t) = f.target.as_deref().and_then(|t| spec.entity(t)) else { return format!("{var}.{}.toString()", f.name) };
+    format!("(AppData.{}.get({var}.{})?.{}?.ifBlank {{ null }} ?: {})", repo_property(&t.name), f.name, title_field(t).name, kt_string(fallback))
+}
+
+/// Sort options offered in a list: label and the Kotlin sort call on `list`.
+fn sort_options(e: &Entity) -> Vec<(String, String)> {
+    let mut v = vec![
+        ("Newest".to_string(), "sortedByDescending { it.createdAt }".to_string()),
+        ("Oldest".to_string(), "sortedBy { it.createdAt }".to_string()),
+        ("A–Z".to_string(), format!("sortedBy {{ it.{}.lowercase() }}", title_field(e).name)),
+    ];
+    if let Some(d) = e.fields.iter().find(|f| f.ty == "Date") {
+        v.push((d.label.clone(), format!("sortedBy {{ it.{} }}", d.name)));
+    }
+    if let Some(n) = e.fields.iter().find(|f| matches!(f.ty.as_str(), "Int" | "Long" | "Double")) {
+        v.push((format!("{} (high–low)", n.label), format!("sortedByDescending {{ it.{} }}", n.name)));
+    }
+    if let Some(c) = choice_field(e) {
+        v.push((c.label.clone(), format!("sortedBy {{ {}.indexOf(it.{}) }}", kt_list(&c.options), c.name)));
+    }
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|(l, _)| seen.insert(l.to_lowercase()));
+    v
+}
+
+fn subtitle_expr(spec: &AppSpec, e: &Entity, var: &str) -> String {
+    let base = subtitle_base(e, var);
+    let mut parts: Vec<String> = vec![];
+    if let Some(c) = choice_field(e) { parts.push(format!("{var}.{}", c.name)); }
+    if let Some(r) = e.fields.iter().find(|f| f.ty == "Relation" && f.target.as_deref().and_then(|t| spec.entity(t)).is_some()) {
+        parts.push(relation_name_or(spec, r, var, ""));
+    }
+    if parts.is_empty() { return base; }
+    parts.push(base);
+    format!("listOf({}).filter {{ it.isNotBlank() }}.joinToString(\" · \")", parts.join(", "))
+}
+
+fn subtitle_base(e: &Entity, var: &str) -> String {
     let title = &title_field(e).name;
     if let Some(d) = e.fields.iter().find(|f| f.ty == "Date") {
         return format!("Formatters.date({var}.{})", d.name);
@@ -100,19 +151,30 @@ fn list(spec: &AppSpec, s: &Screen) -> String {
     let form_route = spec.screen_for("form", &e.name).map(|f| format!("Routes.{}", f.id));
     let detail_route = spec.screen_for("detail", &e.name).map(|f| format!("Routes.{}", f.id));
     let open_route = detail_route.clone().or(form_route.clone());
-    let search: Vec<String> = e.fields.iter().filter(|f| f.ty == "String").map(|f| format!("it.{}.contains(query, ignoreCase = true)", f.name)).collect();
+    let search: Vec<String> = e.fields.iter().filter(|f| f.ty == "String" || f.ty == "Choice").map(|f| format!("it.{}.contains(query, ignoreCase = true)", f.name)).collect();
     let b = bool_field(e);
+    let c = choice_field(e);
+    let sorts = sort_options(e);
     let mut o = signature(s);
     o.push_str(&format!("    val items by AppData.{repo}.items.collectAsState()\n"));
     o.push_str("    var query by remember { mutableStateOf(\"\") }\n");
     if b.is_some() { o.push_str("    var filter by remember { mutableStateOf(\"All\") }\n"); }
+    if c.is_some() { o.push_str("    var choice by remember { mutableStateOf(\"All\") }\n"); }
+    o.push_str("    var sort by remember { mutableStateOf(\"Newest\") }\n");
     o.push_str(&format!("    var toDelete by remember {{ mutableStateOf<{}?>(null) }}\n", e.name));
     o.push_str("    val visible = items\n");
     o.push_str(&format!("        .filter {{ query.isBlank() || {} }}\n", if search.is_empty() { "true".into() } else { search.join(" || ") }));
     if let Some(b) = b {
         o.push_str(&format!("        .filter {{ when (filter) {{ \"Open\" -> !it.{0}; \"Done\" -> it.{0}; else -> true }} }}\n", b.name));
     }
-    o.push_str("        .sortedByDescending { it.createdAt }\n\n");
+    if let Some(c) = c {
+        o.push_str(&format!("        .filter {{ choice == \"All\" || it.{} == choice }}\n", c.name));
+    }
+    o.push_str("        .let { list ->\n            when (sort) {\n");
+    for (label, call) in sorts.iter().skip(1) {
+        o.push_str(&format!("                {} -> list.{call}\n", kt_string(label)));
+    }
+    o.push_str(&format!("                else -> list.{}\n            }}\n        }}\n\n", sorts[0].1));
     o.push_str(&format!("    AppScreen(\n        title = {},\n        nav = nav,\n        showBack = {},\n", kt_string(&s.title), back_expr(s)));
     if let Some(f) = &form_route {
         o.push_str(&format!("        floatingActionButton = {{\n            FloatingActionButton(onClick = {{ nav.open({f}) }}) {{\n                Icon(Icons.Filled.Add, contentDescription = \"Add\")\n            }}\n        }},\n"));
@@ -120,8 +182,18 @@ fn list(spec: &AppSpec, s: &Screen) -> String {
     o.push_str("    ) { padding ->\n");
     o.push_str("        Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = AppTokens.Spacing)) {\n");
     o.push_str("            SearchField(value = query, onValueChange = { query = it }, placeholder = \"Search\")\n");
+    o.push_str("            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {\n");
     if b.is_some() {
-        o.push_str("            Spacer(Modifier.height(AppTokens.SpacingSmall))\n            Row(horizontalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall)) {\n                listOf(\"All\", \"Open\", \"Done\").forEach { f ->\n                    FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f) })\n                }\n            }\n");
+        o.push_str("                Row(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall)) {\n                    listOf(\"All\", \"Open\", \"Done\").forEach { f ->\n                        FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f) })\n                    }\n                }\n");
+    } else {
+        o.push_str("                Spacer(Modifier.weight(1f))\n");
+    }
+    let labels: Vec<String> = sorts.iter().map(|(l, _)| l.clone()).collect();
+    o.push_str(&format!("                SortMenu(options = {}, selected = sort, onSelect = {{ sort = it }})\n            }}\n", kt_list(&labels)));
+    if let Some(c) = c {
+        let mut opts = vec!["All".to_string()];
+        opts.extend(c.options.iter().filter(|x| x.as_str() != "All").cloned());
+        o.push_str(&format!("            ChoiceChips(label = \"\", options = {}, selected = choice, onSelect = {{ choice = it }})\n", kt_list(&opts)));
     }
     o.push_str(&format!("            if (visible.isEmpty()) {{\n                EmptyState(\n                    title = if (items.isEmpty()) \"Nothing here yet\" else \"No matches\",\n                    message = if (items.isEmpty()) \"{}\" else \"Try another search or filter.\",\n                    icon = Icons.Filled.{},\n                )\n            }} else {{\n",
         if form_route.is_some() { "Tap + to add the first one." } else { "Items you add will appear here." }, s.icon));
@@ -134,7 +206,7 @@ fn list(spec: &AppSpec, s: &Screen) -> String {
     }
     let deco = b.map(|b| format!(",\n                                        textDecoration = if (item.{}) TextDecoration.LineThrough else null", b.name)).unwrap_or_default();
     o.push_str(&format!("                                Column(modifier = Modifier.weight(1f)) {{\n                                    Text(\n                                        item.{title}.ifBlank {{ \"(untitled)\" }},\n                                        style = MaterialTheme.typography.titleMedium,\n                                        maxLines = 2,\n                                        overflow = TextOverflow.Ellipsis{deco},\n                                    )\n"));
-    o.push_str(&format!("                                    Text(\n                                        {},\n                                        style = MaterialTheme.typography.bodyMedium,\n                                        color = MaterialTheme.colorScheme.onSurfaceVariant,\n                                        maxLines = 1,\n                                        overflow = TextOverflow.Ellipsis,\n                                    )\n                                }}\n", subtitle_expr(e, "item")));
+    o.push_str(&format!("                                    Text(\n                                        {},\n                                        style = MaterialTheme.typography.bodyMedium,\n                                        color = MaterialTheme.colorScheme.onSurfaceVariant,\n                                        maxLines = 1,\n                                        overflow = TextOverflow.Ellipsis,\n                                    )\n                                }}\n", subtitle_expr(spec, e, "item")));
     o.push_str("                                IconButton(onClick = { toDelete = item }) {\n                                    Icon(Icons.Filled.Delete, contentDescription = \"Delete\")\n                                }\n");
     o.push_str("                            }\n                        }\n                    }\n                }\n            }\n        }\n    }\n\n");
     o.push_str(&format!("    toDelete?.let {{ item ->\n        ConfirmDialog(\n            title = \"Delete this item?\",\n            text = \"This cannot be undone.\",\n            onConfirm = {{ AppData.{repo}.delete(item.id) }},\n            onDismiss = {{ toDelete = null }},\n        )\n    }}\n}}\n"));
@@ -147,13 +219,21 @@ fn field_state(f: &Field) -> String {
         "Int" | "Long" | "Double" => format!("    var {0} by remember(itemId) {{ mutableStateOf(existing?.{0}?.let {{ {1} }} ?: \"\") }}\n", f.name,
             if f.ty == "Double" { "Formatters.number(it)" } else { "it.toString()" }),
         "Boolean" => format!("    var {0} by remember(itemId) {{ mutableStateOf(existing?.{0} ?: false) }}\n", f.name),
+        "Choice" => format!("    var {0} by remember(itemId) {{ mutableStateOf(existing?.{0} ?: {1}) }}\n", f.name, kt_string(f.options.first().map(|x| x.as_str()).unwrap_or(""))),
+        "Relation" => format!("    var {0} by remember(itemId) {{ mutableStateOf(existing?.{0} ?: 0L) }}\n", f.name),
         _ => format!("    var {0} by remember(itemId) {{ mutableStateOf(existing?.{0} ?: System.currentTimeMillis()) }}\n", f.name),
     }
 }
 
-fn field_input(f: &Field) -> String {
+fn field_input(spec: &AppSpec, f: &Field) -> String {
     let label = format!("{}{}", f.label, if f.required { " *" } else { "" });
     match f.ty.as_str() {
+        "Choice" => format!("            ChoiceChips(label = {1}, options = {2}, selected = {0}, onSelect = {{ {0} = it }})\n", f.name, kt_string(&label), kt_list(&f.options)),
+        "Relation" => match f.target.as_deref().and_then(|t| spec.entity(t)) {
+            Some(t) => format!("            val {0}Options by AppData.{1}.items.collectAsState()\n            PickerField(label = {2}, options = {0}Options.map {{ it.id to it.{3} }}, selected = {0}, onSelect = {{ {0} = it }})\n",
+                f.name, repo_property(&t.name), kt_string(&label), title_field(t).name),
+            None => String::new(),
+        },
         "String" => {
             let multi = ["note", "description", "content", "body", "text", "comment", "message", "detail", "instruction"].iter().any(|k| f.name.to_lowercase().contains(k));
             format!("            OutlinedTextField(\n                value = {0},\n                onValueChange = {{ {0} = it }},\n                label = {{ Text({1}) }},\n                modifier = Modifier.fillMaxWidth(),\n                {2}\n                shape = RoundedCornerShape(AppTokens.CornerRadius),\n            )\n",
@@ -187,10 +267,14 @@ fn form(spec: &AppSpec, s: &Screen) -> String {
     o.push_str(&format!("    AppScreen(\n        title = if (existing == null) {} else {},\n        nav = nav,\n        showBack = true,\n", kt_string(&format!("New {noun}")), kt_string(&format!("Edit {noun}"))));
     o.push_str("        actions = {\n            if (existing != null) {\n                IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Filled.Delete, contentDescription = \"Delete\") }\n            }\n        },\n    ) { padding ->\n");
     o.push_str("        Column(\n            modifier = Modifier\n                .fillMaxSize()\n                .padding(padding)\n                .verticalScroll(rememberScrollState())\n                .padding(AppTokens.Spacing),\n            verticalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall),\n        ) {\n");
-    for f in &e.fields { o.push_str(&field_input(f)); }
+    for f in &e.fields { o.push_str(&field_input(spec, f)); }
     o.push_str("            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }\n            Spacer(Modifier.height(AppTokens.Spacing))\n");
-    let checks: Vec<String> = e.fields.iter().filter(|f| f.required && f.ty == "String")
-        .map(|f| format!("{}.isBlank() -> error = {}", f.name, kt_string(&format!("Please fill in {}", f.label.to_lowercase())))).collect();
+    let checks: Vec<String> = e.fields.iter().filter(|f| f.required && matches!(f.ty.as_str(), "String" | "Relation"))
+        .map(|f| if f.ty == "Relation" {
+            format!("{} == 0L -> error = {}", f.name, kt_string(&format!("Please choose {}", f.label.to_lowercase())))
+        } else {
+            format!("{}.isBlank() -> error = {}", f.name, kt_string(&format!("Please fill in {}", f.label.to_lowercase())))
+        }).collect();
     let values: Vec<String> = e.fields.iter().map(field_value).collect();
     o.push_str("            AppButton(\n                text = \"Save\",\n                icon = Icons.Filled.Done,\n                modifier = Modifier.fillMaxWidth(),\n                onClick = {\n                    when {\n");
     for c in &checks { o.push_str(&format!("                        {c}\n")); }
@@ -201,8 +285,10 @@ fn form(spec: &AppSpec, s: &Screen) -> String {
     o
 }
 
-fn value_text(f: &Field, var: &str) -> String {
+fn value_text(spec: &AppSpec, f: &Field, var: &str) -> String {
     match f.ty.as_str() {
+        "Relation" => relation_name(spec, f, var),
+        "Choice" => format!("{var}.{}.ifBlank {{ \"—\" }}", f.name),
         "Date" => format!("Formatters.date({var}.{})", f.name),
         "Double" => format!("Formatters.number({var}.{})", f.name),
         "Boolean" => format!("if ({var}.{}) \"Yes\" else \"No\"", f.name),
@@ -224,9 +310,24 @@ fn detail(spec: &AppSpec, s: &Screen) -> String {
     o.push_str("    ) { padding ->\n        if (item == null) {\n            EmptyState(title = \"Not found\", message = \"This item no longer exists.\", icon = Icons.Filled.Info, modifier = Modifier.padding(padding))\n        } else {\n");
     o.push_str("            Column(\n                modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.Spacing),\n                verticalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall),\n            ) {\n                AppCard {\n");
     for f in &e.fields {
-        o.push_str(&format!("                    Text({}, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)\n                    Text({}, style = MaterialTheme.typography.bodyLarge)\n                    Spacer(Modifier.height(AppTokens.SpacingSmall))\n", kt_string(&f.label), value_text(f, "item")));
+        o.push_str(&format!("                    Text({}, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)\n                    Text({}, style = MaterialTheme.typography.bodyLarge)\n                    Spacer(Modifier.height(AppTokens.SpacingSmall))\n", kt_string(&f.label), value_text(spec, f, "item")));
     }
-    o.push_str("                    Text(\"Created \" + Formatters.dateTime(item.createdAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n                }\n            }\n        }\n    }\n}\n");
+    o.push_str("                    Text(\"Created \" + Formatters.dateTime(item.createdAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n                }\n");
+    // items of other entities that point to this one (e.g. the time entries of a project)
+    for other in &spec.entities {
+        for rf in other.fields.iter().filter(|f| f.ty == "Relation" && f.target.as_deref() == Some(e.name.as_str())) {
+            let r = repo_property(&other.name);
+            let var = format!("related{}By{}", other.name, rf.name);
+            let open = spec.screen_for("detail", &other.name).or_else(|| spec.screen_for("form", &other.name)).map(|x| x.id.clone());
+            let click = open.map(|id| format!("onClick = {{ nav.open(Routes.{id}, rel.id) }}")).unwrap_or_default();
+            o.push_str(&format!("                val {var} = AppData.{r}.items.collectAsState().value.filter {{ it.{} == item.id }}\n", rf.name));
+            o.push_str(&format!("                SectionHeader({} + \" (\" + {var}.size + \")\")\n", kt_string(&humanize(&r))));
+            o.push_str(&format!("                if ({var}.isEmpty()) {{\n                    Text(\"Nothing linked yet.\", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n                }}\n"));
+            o.push_str(&format!("                {var}.sortedByDescending {{ it.createdAt }}.take(20).forEach {{ rel ->\n                    AppCard({click}) {{\n                        Text(rel.{}.ifBlank {{ \"(untitled)\" }}, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)\n                        Text({}, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)\n                    }}\n                }}\n",
+                title_field(other).name, subtitle_expr(spec, other, "rel")));
+        }
+    }
+    o.push_str("            }\n        }\n    }\n}\n");
     o
 }
 
@@ -264,7 +365,7 @@ fn dashboard(spec: &AppSpec, s: &Screen) -> String {
         let title = &title_field(e).name;
         o.push_str(&format!("            item {{ SectionHeader(\"Recent\") }}\n            val recent = {r}.sortedByDescending {{ it.createdAt }}.take(5)\n            if (recent.isEmpty()) {{\n                item {{ EmptyState(title = \"No entries yet\", message = \"Your latest items will show up here.\", icon = Icons.Filled.{}) }}\n            }}\n", s.icon));
         let click = open.map(|id| format!("onClick = {{ nav.open(Routes.{id}, entry.id) }}")).unwrap_or_default();
-        o.push_str(&format!("            items(recent, key = {{ it.id }}) {{ entry ->\n                AppCard({click}) {{\n                    Text(entry.{title}.ifBlank {{ \"(untitled)\" }}, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)\n                    Text({}, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)\n                }}\n            }}\n", subtitle_expr(e, "entry")));
+        o.push_str(&format!("            items(recent, key = {{ it.id }}) {{ entry ->\n                AppCard({click}) {{\n                    Text(entry.{title}.ifBlank {{ \"(untitled)\" }}, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)\n                    Text({}, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)\n                }}\n            }}\n", subtitle_expr(spec, e, "entry")));
     }
     let actions: Vec<&Screen> = spec.screens.iter().filter(|x| x.id != s.id && matches!(x.kind.as_str(), "form")).take(3).collect();
     if !actions.is_empty() {
@@ -302,6 +403,17 @@ fn stats(spec: &AppSpec, s: &Screen) -> String {
             let avg = format!("if ({r}.isEmpty()) \"—\" else Formatters.number({r}.map {{ it.{}.toDouble() }}.average())", f.name);
             o.push_str(&format!("            Row(horizontalArrangement = Arrangement.spacedBy(AppTokens.Spacing)) {{\n                StatCard(label = {}, value = {sum}, modifier = Modifier.weight(1f))\n                StatCard(label = {}, value = {avg}, modifier = Modifier.weight(1f))\n            }}\n",
                 kt_string(&format!("{} (sum)", f.label)), kt_string(&format!("{} (avg)", f.label))));
+        }
+        if let Some(c) = choice_field(e) {
+            o.push_str(&format!("            AppCard {{\n                Text({}, style = MaterialTheme.typography.titleMedium)\n                Spacer(Modifier.height(AppTokens.SpacingSmall))\n                val options = {}\n                SimpleBarChart(values = options.map {{ o -> {r}.count {{ it.{} == o }}.toFloat() }}, labels = options)\n            }}\n",
+                kt_string(&format!("By {}", c.label.to_lowercase())), kt_list(&c.options), c.name));
+        }
+        for rf in e.fields.iter().filter(|f| f.ty == "Relation").take(1) {
+            if let Some(t) = rf.target.as_deref().and_then(|t| spec.entity(t)) {
+                let tr = repo_property(&t.name);
+                o.push_str(&format!("            AppCard {{\n                Text({}, style = MaterialTheme.typography.titleMedium)\n                AppData.{tr}.items.collectAsState().value.map {{ t -> t.{} to {r}.count {{ it.{} == t.id }} }}.sortedByDescending {{ it.second }}.take(8).forEach {{ (name, count) ->\n                    ProgressRow(label = name.ifBlank {{ \"(untitled)\" }} + \" (\" + count + \")\", progress = if ({r}.isEmpty()) 0f else count.toFloat() / {r}.size)\n                }}\n            }}\n",
+                    kt_string(&format!("By {}", rf.label.to_lowercase())), title_field(t).name, rf.name));
+            }
         }
         o.push_str(&format!("            AppCard {{\n                Text(\"Added per day\", style = MaterialTheme.typography.titleMedium)\n                Spacer(Modifier.height(AppTokens.SpacingSmall))\n                val days = Formatters.lastDays(7)\n                SimpleBarChart(\n                    values = days.map {{ d -> {r}.count {{ Formatters.startOfDay(it.createdAt) == d }}.toFloat() }},\n                    labels = days.map {{ Formatters.shortDay(it) }},\n                )\n            }}\n"));
     }

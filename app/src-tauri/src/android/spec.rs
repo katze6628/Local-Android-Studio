@@ -12,11 +12,23 @@ use std::collections::HashSet;
 pub struct Field {
     pub name: String,
     #[serde(rename = "type")]
-    pub ty: String, // String | Int | Long | Double | Boolean | Date
+    pub ty: String, // String | Int | Long | Double | Boolean | Date | Choice | Relation
     #[serde(default)]
     pub required: bool,
     #[serde(default)]
     pub label: String,
+    /// Choice: the allowed values (stored as text).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    /// Relation: the entity this field points to (stored as that item's id, 0 = none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+impl Field {
+    pub fn simple(name: &str, ty: &str, required: bool, label: &str) -> Field {
+        Field { name: name.into(), ty: ty.into(), required, label: label.into(), options: vec![], target: None }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -96,7 +108,7 @@ pub struct AppSpec {
 fn compose() -> String { "compose".into() }
 
 pub const SCREEN_KINDS: &[&str] = &["dashboard", "list", "form", "detail", "stats", "settings", "login", "register", "custom", "designed"];
-pub const FIELD_TYPES: &[&str] = &["String", "Int", "Long", "Double", "Boolean", "Date"];
+pub const FIELD_TYPES: &[&str] = &["String", "Int", "Long", "Double", "Boolean", "Date", "Choice", "Relation"];
 /// Permissions a generated app may request. Anything else is dropped and reported.
 pub const ALLOWED_PERMISSIONS: &[&str] = &[
     "android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.POST_NOTIFICATIONS",
@@ -207,6 +219,12 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
     }
 
     // ---- entities
+    let entity_name = |raw_name: &str| -> String {
+        let n = safe_name(raw_name);
+        if RESERVED_TYPES.contains(&n.as_str()) { format!("{n}Item") } else { n }
+    };
+    let all_entities: Vec<String> = raw.get("entities").or_else(|| raw.get("data_model")).and_then(|x| x.as_array()).cloned().unwrap_or_default()
+        .iter().map(|e| s(e, "name")).filter(|n| !n.is_empty()).map(|n| entity_name(&n)).collect();
     let mut entities: Vec<Entity> = vec![];
     let mut seen_e = HashSet::new();
     for e in raw.get("entities").or_else(|| raw.get("data_model")).and_then(|x| x.as_array()).cloned().unwrap_or_default() {
@@ -231,17 +249,42 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
                 if fname == "id" || fname == "createdAt" { continue; } // always generated
                 fname = format!("{fname}Value");
             }
+            // choice options / relation target
+            let mut options: Vec<String> = vec![];
+            for o in f.get("options").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+                if let Some(o) = o.as_str().map(|x| x.trim().to_string()).filter(|x| !x.is_empty() && x.len() <= 40) {
+                    if !options.contains(&o) && options.len() < 12 { options.push(o); }
+                }
+            }
+            let target_raw = f.get("target").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let tl = ty_raw.trim().to_lowercase();
+            let typed_as_entity = all_entities.iter().find(|n| n.eq_ignore_ascii_case(&safe_name(&ty_raw)) && !ty_raw.trim().is_empty()).cloned();
+            let wants_relation = matches!(tl.as_str(), "relation" | "reference" | "foreignkey" | "foreign_key" | "link" | "ref") || !target_raw.is_empty() || typed_as_entity.is_some();
+            let (ty, target) = if wants_relation {
+                let t = if !target_raw.is_empty() { entity_name(&target_raw) } else { typed_as_entity.clone().unwrap_or_default() };
+                if all_entities.contains(&t) && t != ename {
+                    if !fname.ends_with("Id") { fname = format!("{fname}Id"); }
+                    ("Relation".to_string(), Some(t))
+                } else {
+                    notes.push(format!("Field {fname} of {ename} points to an unknown entity; stored as text."));
+                    ("String".to_string(), None)
+                }
+            } else if matches!(tl.as_str(), "choice" | "enum" | "select" | "option" | "options" | "dropdown") || (options.len() >= 2 && matches!(tl.as_str(), "" | "string" | "text")) {
+                if options.len() >= 2 { ("Choice".to_string(), None) } else { ("String".to_string(), None) }
+            } else {
+                (map_type(&ty_raw), None)
+            };
+            if ty != "Choice" { options.clear(); }
             if !seen_f.insert(fname.clone()) { continue; }
-            let ty = map_type(&ty_raw);
-            let label = if label.is_empty() { humanize(&fname) } else { label };
-            fields.push(Field { name: fname, ty, required: req, label });
+            let label = if label.is_empty() { humanize(fname.strip_suffix("Id").filter(|_| ty == "Relation").unwrap_or(&fname)) } else { label };
+            fields.push(Field { name: fname, ty, required: req, label, options, target });
         }
         if fields.is_empty() {
-            fields.push(Field { name: "title".into(), ty: "String".into(), required: true, label: "Title".into() });
+            fields.push(Field::simple("title", "String", true, "Title"));
             notes.push(format!("Entity {ename} had no fields; added 'title'."));
         }
         if !fields.iter().any(|f| f.ty == "String") {
-            fields.insert(0, Field { name: "title".into(), ty: "String".into(), required: true, label: "Title".into() });
+            fields.insert(0, Field::simple("title", "String", true, "Title"));
         }
         if entities.len() < 12 { entities.push(Entity { name: ename, fields }); }
     }
@@ -519,6 +562,31 @@ mod tests {
         assert_eq!(s.primary_color, "#112233");
         assert_eq!(s.theme_mode, "dark");
         assert_eq!(s.screens.len(), 1);
+    }
+
+    #[test]
+    fn choices_and_relations() {
+        let raw = json!({"entities": [
+            {"name": "Category", "fields": [{"name": "name", "type": "String"}]},
+            {"name": "Expense", "fields": [
+                {"name": "title", "type": "String"},
+                {"name": "category", "type": "Category"},
+                {"name": "project", "type": "relation", "target": "Ghost"},
+                {"name": "kind", "type": "choice", "options": ["Cash", "Card", "Card", " "]},
+                {"name": "priority", "type": "String", "options": ["Low", "High"]},
+                {"name": "single", "type": "enum", "options": ["Only"]}]}]}) ;
+        let (s, notes) = normalize(&raw, &UserConfig::default(), "");
+        let e = s.entity("Expense").unwrap();
+        let get = |n: &str| e.fields.iter().find(|f| f.name == n).unwrap().clone();
+        assert_eq!(get("categoryId").ty, "Relation");
+        assert_eq!(get("categoryId").target.as_deref(), Some("Category"));
+        assert_eq!(get("categoryId").label, "Category");
+        assert_eq!(get("project").ty, "String");
+        assert!(notes.iter().any(|n| n.contains("unknown entity")));
+        assert_eq!(get("kind").ty, "Choice");
+        assert_eq!(get("kind").options, vec!["Cash", "Card"]);
+        assert_eq!(get("priority").ty, "Choice");
+        assert_eq!(get("single").ty, "String");
     }
 
     #[test]

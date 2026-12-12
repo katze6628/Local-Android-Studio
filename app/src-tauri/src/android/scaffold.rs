@@ -530,11 +530,15 @@ class AuthStore(context: Context) {
 "#;
 
 pub fn kt_type(f: &Field) -> &'static str {
-    match f.ty.as_str() { "Int" => "Int", "Long" | "Date" => "Long", "Double" => "Double", "Boolean" => "Boolean", _ => "String" }
+    match f.ty.as_str() { "Int" => "Int", "Long" | "Date" | "Relation" => "Long", "Double" => "Double", "Boolean" => "Boolean", _ => "String" }
 }
 
-pub fn kt_default(f: &Field) -> &'static str {
-    match f.ty.as_str() { "Int" => "0", "Long" => "0L", "Date" => "System.currentTimeMillis()", "Double" => "0.0", "Boolean" => "false", _ => "\"\"" }
+pub fn kt_default(f: &Field) -> String {
+    match f.ty.as_str() {
+        "Int" => "0".into(), "Long" | "Relation" => "0L".into(), "Date" => "System.currentTimeMillis()".into(), "Double" => "0.0".into(),
+        "Boolean" => "false".into(), "Choice" => kt_string(f.options.first().map(|x| x.as_str()).unwrap_or("")),
+        _ => "\"\"".into(),
+    }
 }
 
 fn model(spec: &AppSpec, e: &Entity) -> String {
@@ -549,7 +553,8 @@ fn model(spec: &AppSpec, e: &Entity) -> String {
         to.push_str(&format!("        put(\"{0}\", {0})\n", f.name));
         let getter = match f.ty.as_str() {
             "Int" => format!("o.optInt(\"{}\", 0)", f.name),
-            "Long" => format!("o.optLong(\"{}\", 0L)", f.name),
+            "Long" | "Relation" => format!("o.optLong(\"{}\", 0L)", f.name),
+            "Choice" => format!("o.optString(\"{}\", {})", f.name, kt_default(f)),
             "Date" => format!("o.optLong(\"{}\", System.currentTimeMillis())", f.name),
             "Double" => format!("o.optDouble(\"{}\", 0.0).let {{ if (it.isNaN()) 0.0 else it }}", f.name),
             "Boolean" => format!("o.optBoolean(\"{}\", false)", f.name),
@@ -559,7 +564,9 @@ fn model(spec: &AppSpec, e: &Entity) -> String {
     }
     to.push_str("        put(\"createdAt\", createdAt)\n");
     from.push_str("            createdAt = o.optLong(\"createdAt\", System.currentTimeMillis()),\n");
-    let fields_doc: String = e.fields.iter().map(|f| format!(" *  - {}: {}{}\n", f.name, f.ty, if f.required { " (required)" } else { "" })).collect();
+    let fields_doc: String = e.fields.iter().map(|f| format!(" *  - {}: {}{}{}\n", f.name, f.ty,
+        match f.ty.as_str() { "Choice" => format!(" (one of: {})", f.options.join(", ")), "Relation" => format!(" (id of a {}, 0 = none)", f.target.clone().unwrap_or_default()), _ => String::new() },
+        if f.required { " (required)" } else { "" })).collect();
     format!(r#"package {pkg}.data.model
 
 import org.json.JSONObject
@@ -956,14 +963,21 @@ import java.util.Calendar
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1238,6 +1252,57 @@ fun ConfirmDialog(title: String, text: String, confirmLabel: String = "Delete", 
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
+
+/** One choice out of a few fixed options, shown as chips that scroll sideways. */
+@Composable
+fun ChoiceChips(label: String, options: List<String>, selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall),
+        ) {
+            options.forEach { o -> FilterChip(selected = selected == o, onClick = { onSelect(o) }, label = { Text(o) }) }
+        }
+    }
+}
+
+/**
+ * Pick one item from a list, e.g. the project a time entry belongs to. [options] are (id, name) pairs;
+ * id 0 means "none".
+ */
+@Composable
+fun PickerField(label: String, options: List<Pair<Long, String>>, selected: Long, onSelect: (Long) -> Unit, modifier: Modifier = Modifier, noneLabel: String = "None") {
+    var open by remember { mutableStateOf(false) }
+    val current = options.firstOrNull { it.first == selected }?.second ?: noneLabel
+    Box(modifier = modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(AppTokens.CornerRadius)) {
+            Text("$label: $current", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text(noneLabel) }, onClick = { onSelect(0L); open = false })
+            options.forEach { (id, name) ->
+                DropdownMenuItem(text = { Text(name.ifBlank { "(untitled)" }) }, onClick = { onSelect(id); open = false })
+            }
+        }
+    }
+}
+
+/** A compact "Sort: …" menu for lists. */
+@Composable
+fun SortMenu(options: List<String>, selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        TextButton(onClick = { open = true }) {
+            Text("Sort: $selected", maxLines = 1)
+            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { o -> DropdownMenuItem(text = { Text(o) }, onClick = { onSelect(o); open = false }) }
+        }
+    }
+}
 "#;
 
 const FORMATTERS_KT: &str = r#"package {{PKG}}.util
@@ -1285,7 +1350,7 @@ fn persistence_test(spec: &AppSpec) -> String {
         let args: Vec<String> = e.fields.iter().filter(|f| f.ty == "String").map(|f| format!("{} = \"persist-test\"", f.name)).collect();
         tests.push_str(&format!(r#"
     @Test
-    fn {lower}SurvivesRestart() {{
+    fun {lower}SurvivesRestart() {{
         val first = {e}Repository(context)
         first.clear()
         val saved = first.add({e}({args}))
@@ -1367,7 +1432,11 @@ pub fn contract(spec: &AppSpec) -> String {
     c.push_str(", Routes.Home\n  nav.open(Routes.X)            // open a screen\n  nav.open(Routes.X, item.id)   // open a screen for an item (it receives itemId)\n  nav.openTop(Routes.X)         // switch tab\n  nav.replaceAll(Routes.X)      // clear back stack (after login/logout)\n  nav.back()\n\n");
     c.push_str("DATA (package data, everything persists on the device):\n");
     for e in &spec.entities {
-        let fields: Vec<String> = e.fields.iter().map(|f| format!("{}: {}", f.name, kt_type(f))).collect();
+        let fields: Vec<String> = e.fields.iter().map(|f| match f.ty.as_str() {
+            "Choice" => format!("{}: String /* one of {} */", f.name, f.options.iter().map(|o| kt_string(o)).collect::<Vec<_>>().join(", ")),
+            "Relation" => format!("{}: Long /* id of a {} (0 = none) */", f.name, f.target.clone().unwrap_or_default()),
+            _ => format!("{}: {}", f.name, kt_type(f)),
+        }).collect();
         c.push_str(&format!("  data class {}(val id: Long = 0L, {}, val createdAt: Long)   // Date fields are epoch millis (Long)\n", e.name, fields.join(", ")));
         c.push_str(&format!("  AppData.{p}: {e}Repository with: items: StateFlow<List<{e}>>, all(), get(id: Long): {e}?, add(item): {e}, update(item), upsert(item), delete(id: Long), clear()\n",
             p = repo_property(&e.name), e = e.name));
@@ -1379,7 +1448,7 @@ pub fn contract(spec: &AppSpec) -> String {
     }
     c.push_str("\nUI COMPONENTS (package ui.components) — use them for a consistent design:\n");
     c.push_str("  AppScreen(title: String, nav: AppNavigator, showBack: Boolean = false, actions: @Composable RowScope.() -> Unit = {}, floatingActionButton: @Composable () -> Unit = {}) { padding -> ... }   // ALWAYS apply Modifier.padding(padding) to the content\n");
-    c.push_str("  AppCard(modifier, onClick: (() -> Unit)? = null) { column content }\n  AppButton(text, onClick, modifier, icon: ImageVector? = null, enabled = true)\n  SectionHeader(text)\n  EmptyState(title, message, icon: ImageVector)\n  StatCard(label: String, value: String, modifier, icon: ImageVector? = null)\n  SimpleBarChart(values: List<Float>, labels: List<String>, modifier)\n  ProgressRow(label: String, progress: Float)\n  SearchField(value, onValueChange, placeholder)\n  NumberField(value: String, onValueChange: (String) -> Unit, label: String, decimal: Boolean = false)\n  ConfirmDialog(title, text, confirmLabel = \"Delete\", onConfirm, onDismiss)\n  pickDate(context, initialMillis) { millis -> ... }   // date picker; get context with LocalContext.current\n");
+    c.push_str("  AppCard(modifier, onClick: (() -> Unit)? = null) { column content }\n  AppButton(text, onClick, modifier, icon: ImageVector? = null, enabled = true)\n  SectionHeader(text)\n  EmptyState(title, message, icon: ImageVector)\n  StatCard(label: String, value: String, modifier, icon: ImageVector? = null)\n  SimpleBarChart(values: List<Float>, labels: List<String>, modifier)\n  ProgressRow(label: String, progress: Float)\n  SearchField(value, onValueChange, placeholder)\n  NumberField(value: String, onValueChange: (String) -> Unit, label: String, decimal: Boolean = false)\n  ConfirmDialog(title, text, confirmLabel = \"Delete\", onConfirm, onDismiss)\n  ChoiceChips(label, options: List<String>, selected: String, onSelect: (String) -> Unit)   // for Choice fields\n  PickerField(label, options: List<Pair<Long, String>>, selected: Long, onSelect: (Long) -> Unit)   // for Relation fields (0 = none)\n  SortMenu(options: List<String>, selected: String, onSelect: (String) -> Unit)\n  pickDate(context, initialMillis) { millis -> ... }   // date picker; get context with LocalContext.current\n");
     c.push_str("THEME (package ui.theme): AppTokens.Spacing, AppTokens.SpacingSmall, AppTokens.SpacingLarge, AppTokens.CornerRadius (Dp); MaterialTheme.colorScheme / typography; isAppInDarkTheme()\n");
     c.push_str("UTIL (package util): Formatters.date(millis), dateTime(millis), shortDay(millis), number(double), money(double), startOfDay(millis), isToday(millis), lastDays(n): List<Long>\n");
     c.push_str(&format!("ICONS: only Icons.Filled.<Name> with Name one of: {}\n", crate::android::icons::CORE_ICONS.join(", ")));
@@ -1425,10 +1494,34 @@ mod tests {
         assert!(gradle.contains("/META-INF/{AL2.0,LGPL2.1}"));
         let model = &g.files.iter().find(|(n, _)| n.ends_with("model/Task.kt")).unwrap().1;
         assert!(model.contains("val due: Long = System.currentTimeMillis()"));
-        // no unfilled placeholders anywhere
+        // no unfilled placeholders anywhere, and no Rust syntax leaking into Kotlin
         for (n, c) in &g.files {
             assert!(!c.contains("{{"), "placeholder left in {n}");
+            if n.ends_with(".kt") {
+                assert!(!c.lines().any(|l| l.trim_start().starts_with("fn ") || l.contains(" fn ")), "Rust 'fn' in Kotlin file {n}");
+            }
         }
+        let test = &g.files.iter().find(|(n, _)| n.ends_with("PersistenceTest.kt")).unwrap().1;
+        assert!(test.contains("fun taskSurvivesRestart()"));
+    }
+
+    #[test]
+    fn choices_relations_and_sorting_in_generated_code() {
+        let t = crate::android::templates::spec("productivity", "", "").unwrap();
+        let g = generate(&t);
+        let file = |suffix: &str| g.files.iter().find(|(n, _)| n.ends_with(suffix)).unwrap_or_else(|| panic!("{suffix}")).1.clone();
+        assert!(file("model/TimeEntry.kt").contains("val projectId: Long = 0L"));
+        assert!(file("ui/components/Components.kt").contains("fun PickerField("));
+        let screen = |id: &str| crate::android::generic::baseline_screen(&t, t.screens.iter().find(|s| s.id == id).unwrap());
+        assert!(screen("Time").contains("SortMenu(options = listOf(\"Newest\", \"Oldest\""));
+        assert!(screen("TimeEntryEdit").contains("PickerField(label = \"Project *\""));
+        assert!(screen("TimeEntryEdit").contains("projectId == 0L -> error"));
+        assert!(screen("ProjectDetail").contains("it.projectId == item.id"));
+        assert!(screen("Reports").contains("By project"));
+        let c = crate::android::templates::spec("finance", "", "").unwrap();
+        let g2 = generate(&c);
+        let m = g2.files.iter().find(|(n, _)| n.ends_with("model/Expense.kt")).unwrap().1.clone();
+        assert!(m.contains("val category: String = \"Groceries\""), "{m}");
     }
 
     #[test]

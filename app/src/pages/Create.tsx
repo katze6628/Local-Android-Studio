@@ -15,7 +15,7 @@ const EXAMPLE = "Build a modern expense tracking app with a dashboard, transacti
 const KINDS: [string, string][] = [["dashboard", "Overview / home"], ["list", "List of items"], ["form", "Add / edit form"], ["detail", "Item details"],
   ["stats", "Statistics & charts"], ["settings", "Settings"], ["login", "Sign in"], ["register", "Create account"], ["custom", "Something else"], ["designed", "Designed visually"]];
 const ICONS = ["AccountBox", "AccountCircle", "Add", "AddCircle", "ArrowBack", "ArrowDropDown", "ArrowForward", "Build", "Call", "Check", "CheckCircle", "Clear", "Close", "Create", "DateRange", "Delete", "Done", "Edit", "Email", "ExitToApp", "Face", "Favorite", "FavoriteBorder", "Home", "Info", "KeyboardArrowDown", "KeyboardArrowLeft", "KeyboardArrowRight", "KeyboardArrowUp", "List", "LocationOn", "Lock", "MailOutline", "Menu", "MoreVert", "Notifications", "Person", "Phone", "Place", "PlayArrow", "Refresh", "Search", "Send", "Settings", "Share", "ShoppingCart", "Star", "ThumbUp", "Warning"];
-const TYPES = ["String", "Int", "Long", "Double", "Boolean", "Date"];
+const TYPES = ["String", "Int", "Long", "Double", "Boolean", "Date", "Choice", "Relation"];
 
 type Step = "describe" | "spec" | "build";
 
@@ -282,11 +282,25 @@ function SpecReview({ proposal, setProposal, answers, setAnswers, onAnswer }: {
                   <button className="icon-btn" onClick={() => set({ entities: s.entities.filter((_, j) => j !== i) })}><Trash2 /></button>
                 </div>
                 {e.fields.map((f, k) => (
-                  <div key={k} className="row" style={{ marginBottom: 4 }}>
+                  <div key={k} style={{ marginBottom: 4 }}>
+                  <div className="row">
                     <input className="input mono" value={f.name} onChange={(ev) => setEntity(i, { ...e, fields: e.fields.map((x, j) => j === k ? { ...x, name: ev.target.value } : x) })} />
                     <select className="select" style={{ width: 110 }} value={f.type} onChange={(ev) => setEntity(i, { ...e, fields: e.fields.map((x, j) => j === k ? { ...x, type: ev.target.value } : x) })}>{TYPES.map((t) => <option key={t}>{t}</option>)}</select>
                     <label className="check small" title="required"><input type="checkbox" checked={f.required} onChange={(ev) => setEntity(i, { ...e, fields: e.fields.map((x, j) => j === k ? { ...x, required: ev.target.checked } : x) })} />req.</label>
                     <button className="icon-btn" onClick={() => setEntity(i, { ...e, fields: e.fields.filter((_, j) => j !== k) })}><Trash2 /></button>
+                  </div>
+                  {f.type === "Choice" && (
+                    <input className="input small" placeholder="Options, separated by commas (e.g. Low, Medium, High)"
+                      value={(f.options ?? []).join(", ")}
+                      onChange={(ev) => setEntity(i, { ...e, fields: e.fields.map((x, j) => j === k ? { ...x, options: ev.target.value.split(",").map((o) => o.trimStart()) } : x) })} />
+                  )}
+                  {f.type === "Relation" && (
+                    <select className="select small" value={f.target ?? ""}
+                      onChange={(ev) => setEntity(i, { ...e, fields: e.fields.map((x, j) => j === k ? { ...x, target: ev.target.value } : x) })}>
+                      <option value="">Points to…</option>
+                      {s.entities.filter((o) => o.name !== e.name).map((o) => <option key={o.name} value={o.name}>{o.name}</option>)}
+                    </select>
+                  )}
                   </div>
                 ))}
                 <button className="btn sm ghost" onClick={() => setEntity(i, { ...e, fields: [...e.fields, { name: `field${e.fields.length + 1}`, type: "String", required: false, label: "" }] })}><Plus />Field</button>

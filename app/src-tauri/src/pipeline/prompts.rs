@@ -12,7 +12,7 @@ Answer with ONE JSON object and nothing else, using exactly these keys:
   "features": [{"name": "...", "description": "..."}],
   "screens": [{"name": "...", "purpose": "..."}],
   "navigation": "how the user moves between screens",
-  "data": [{"entity": "SingularName", "fields": [{"name": "camelCase", "type": "String|Int|Long|Double|Boolean|Date"}]}],
+  "data": [{"entity": "SingularName", "fields": [{"name": "camelCase", "type": "String|Int|Long|Double|Boolean|Date|Choice|Relation"}]}],
   "interactions": ["..."],
   "permissions": ["INTERNET", ...],
   "dependencies": ["only if really needed"],
@@ -39,7 +39,7 @@ Answer with ONE JSON object and nothing else:
   "background_color": "#RRGGBB only when the user asks for a specific background color, otherwise omit",
   "icon_glyph": "one of: check, star, home, heart, chart, music, chat, bolt, note, cart, sun, calendar",
   "features": [{{"name": "...", "description": "...", "screens": ["ScreenId", ...]}}],
-  "entities": [{{"name": "PascalCaseSingular", "fields": [{{"name": "camelCase", "type": "String|Int|Long|Double|Boolean|Date", "required": true}}]}}],
+  "entities": [{{"name": "PascalCaseSingular", "fields": [{{"name": "camelCase", "type": "String|Int|Long|Double|Boolean|Date|Choice|Relation", "required": true, "options": ["only for Choice"], "target": "EntityName, only for Relation"}}]}}],
   "screens": [{{"id": "PascalCase", "title": "Shown title", "kind": "KIND", "entity": "EntityName or null", "in_bottom_nav": true, "icon": "ICON", "description": "what the user sees and can do", "layout": "concrete layout: sections, cards, lists, buttons"}}],
   "start_screen": "ScreenId",
   "permissions": ["INTERNET", ...],
@@ -59,6 +59,8 @@ Rules:
 - Every entity needs a list screen and a form screen. Fields id and createdAt exist automatically: do not add them.
 - 2 to 5 top-level screens get "in_bottom_nav": true. Forms, details, login and register never do.
 - Use Date for dates and times, Boolean for done/completed flags, Double for money and measurements.
+- Use Choice with 2-8 "options" for a fixed list such as category, priority or status.
+- Use Relation with "target" when one item belongs to another entity (an expense belongs to a category, a time entry to a project). Only point to entities you define.
 - Never invent online backends: store everything locally. List needed online services in external_integrations.
 - Respect every explicit wish of the user (screens, colors, theme, names).
 "##, icons = CORE_ICONS.join(", "))
