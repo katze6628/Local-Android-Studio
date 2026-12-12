@@ -129,6 +129,30 @@ jobs:
           if [ ${#fails[@]} -gt 0 ]; then echo "Failed variants: ${fails[*]}"; exit 1; fi
       - name: Reproducible build check (same source twice → same APK)
         run: bash tests/ci/reproducible.sh todo
+      - name: Release build with R8 (shrinking + log stripping)
+        env: { LAS_QUIET: "1" }
+        run: |
+          BIN=app/src-tauri/target/release/local-android-studio
+          "$BIN" cli template notes --name "R8Test" --package "com.localandroidstudio.r8test" >/dev/null
+          proj="$HOME/AndroidProjects/R8Test"
+          ks=/tmp/r8.keystore
+          keytool -genkeypair -keystore "$ks" -storepass test123 -keypass test123 -alias r8             -keyalg RSA -keysize 2048 -validity 30 -dname "CN=R8 Test" >/dev/null 2>&1
+          ( cd "$proj" && LAS_KEYSTORE="$ks" LAS_KEYSTORE_PASSWORD=test123 LAS_KEY_ALIAS=r8 LAS_KEY_PASSWORD=test123             ./gradlew assembleRelease --console=plain -q )
+          apk="$(find "$proj/app/build/outputs/apk/release" -name '*.apk' | head -n1)"
+          [ -n "$apk" ] || { echo "::error::no release APK produced"; exit 1; }
+          echo "Release APK: $apk ($(stat -c%s "$apk") bytes)"
+          # R8 must have run: it writes a mapping file.
+          if [ ! -f "$proj/app/build/outputs/mapping/release/mapping.txt" ]; then
+            echo "::error::R8 did not run (no mapping.txt)"; exit 1
+          fi
+          # The release APK must verify.
+          "$BIN" cli validate "$apk" com.localandroidstudio.r8test
+          # Log calls must be gone: no android/util/Log references in the release DEX.
+          mkdir -p /tmp/r8dex && (cd /tmp/r8dex && unzip -qo "$apk" 'classes*.dex')
+          if grep -qa "Landroid/util/Log;" /tmp/r8dex/classes*.dex; then
+            echo "::error::android.util.Log is still present in the release build"; exit 1
+          fi
+          echo "R8 ran, release APK verified, logging stripped."
       - name: Enable KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
