@@ -5,7 +5,7 @@ import Editor from "@monaco-editor/react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeft, Bot, ChevronDown, ChevronRight, Code2, FileCode2, FileText, Folder, FolderOpen, Hammer, History as HistoryIcon,
-  Key, Palette, RotateCcw, Save, Send, Smartphone, Square, X,
+  Key, Palette, RotateCcw, Save, Send, Smartphone, X,
 } from "lucide-react";
 import "../lib/monaco";
 import { languageFor } from "../lib/monaco";
@@ -15,7 +15,7 @@ import { useJob } from "../lib/useJob";
 import type { AppSpec, BuildReport, BuildRow, ProjectRow, Settings, SigningPublic, Version } from "../lib/types";
 import type { Nav } from "../App";
 import { AppIcon, Empty, Modal, Spinner, StatusBadge, useToast } from "../components/ui";
-import { Console, StageList } from "../components/Pipeline";
+import { Activity, BuildProgress, Console } from "../components/Pipeline";
 import { PhoneMockup } from "../components/PhoneMockup";
 import { ApkResult } from "../components/ApkResult";
 
@@ -27,7 +27,7 @@ const QUICK = ["Add a screen", "Make the home screen more modern", "Add a bottom
 export default function Workspace({ nav, id, initialTab, settings }: { nav: Nav; id: string; initialTab?: string; settings: Settings | null }) {
   const toast = useToast();
   const [info, setInfo] = useState<Info | null>(null);
-  const [tab, setTab] = useState(initialTab ?? "code");
+  const [tab, setTab] = useState(initialTab ?? "preview");
   const [job, setJob] = useState<string | null>(null);
   const [jobKind, setJobKind] = useState<"build" | "modify" | null>(null);
   const [report, setReport] = useState<BuildReport | null>(null);
@@ -85,21 +85,18 @@ export default function Workspace({ nav, id, initialTab, settings }: { nav: Nav;
         <button className="btn primary" disabled={busy} onClick={() => build("debug")}><Hammer />Build APK</button>
       </div>
       <div className="tabs">
-        {[["code", <Code2 key="i" />, "Code & AI"], ["preview", <Smartphone key="i" />, "Preview"], ["build", <Hammer key="i" />, "Build"], ["builds", <FileText key="i" />, "Builds"], ["history", <HistoryIcon key="i" />, "History"], ["signing", <Key key="i" />, "Signing"]].map(([k, ic, l]) => (
+        {[["preview", <Smartphone key="i" />, "Preview & changes"], ["build", <Hammer key="i" />, "Build"], ["code", <Code2 key="i" />, "Code & assistant (advanced)"], ["builds", <FileText key="i" />, "Builds"], ["history", <HistoryIcon key="i" />, "History"], ["signing", <Key key="i" />, "Signing"]].map(([k, ic, l]) => (
           <button key={k as string} className={`tab ${tab === k ? "on" : ""}`} onClick={() => setTab(k as string)}>{ic}{l}</button>
         ))}
       </div>
       <div style={{ flex: 1, minHeight: 0, overflow: tab === "code" ? "hidden" : "auto" }}>
         {!info.exists && <div className="page"><div className="panel">The project folder <span className="mono">{p.path}</span> no longer exists.</div></div>}
         {info.exists && tab === "code" && <CodeTab id={id} settings={settings} chat={chat} busy={busy} st={st} onAsk={ask} onCancel={() => job && api.cancelJob(job)} reload={reloadFiles} />}
-        {info.exists && tab === "preview" && info.spec && <PreviewTab spec={info.spec} report={report} />}
+        {info.exists && tab === "preview" && info.spec && <PreviewTab id={id} spec={info.spec} report={report} settings={settings} onChanged={() => { load(); setReloadFiles((x) => x + 1); }} />}
         {tab === "build" && (
           <div className="page">
             {busy && jobKind === "build" ? (
-              <div className="grid" style={{ gridTemplateColumns: "300px minmax(0,1fr)" }}>
-                <div className="panel"><StageList job={st} only={["build", "fix", "apk", "delivery"]} /><button className="btn danger sm" style={{ marginTop: 10 }} onClick={() => job && api.cancelJob(job)}><Square />Cancel</button></div>
-                <Console lines={st.log} height={560} />
-              </div>
+              <BuildProgress job={st} only={["validation", "build", "fix", "apk", "delivery"]} onCancel={() => job && api.cancelJob(job)} />
             ) : report ? (
               <ApkResult report={report} color={p.icon_color} onRebuild={() => build(report.delivery?.build_type ?? "debug")} onEdit={() => setTab("code")} />
             ) : (
@@ -261,7 +258,7 @@ function CodeTab({ id, settings, chat, busy, st, onAsk, onCancel, reload }: { id
           {busy && (
             <div className="msg ai">
               <div className="row small"><Spinner size={14} />Working…<span className="grow" /><button className="btn ghost sm" onClick={onCancel}>Stop</button></div>
-              <StageList job={st} only={["analysis", "project", "implementation", "build", "fix", "apk", "delivery"]} />
+              <Activity job={st} />
             </div>
           )}
         </div>
@@ -276,33 +273,99 @@ function CodeTab({ id, settings, chat, busy, st, onAsk, onCancel, reload }: { id
 
 // ------------------------------------------------------------------ preview
 
-function PreviewTab({ spec, report }: { spec: AppSpec; report: BuildReport | null }) {
+function PreviewTab({ id, spec, report, settings, onChanged }: { id: string; spec: AppSpec; report: BuildReport | null; settings: Settings | null; onChanged: () => void }) {
   const toast = useToast();
   const [dark, setDark] = useState(spec.theme_mode === "dark");
   const [landscape, setLandscape] = useState(false);
   const [avds, setAvds] = useState<string[] | null>(null);
+  const [change, setChange] = useState("");
+  const [rebuild, setRebuild] = useState(false);
+  const [job, setJob] = useState<string | null>(null);
+  const [answer, setAnswer] = useState("");
+  const [devices, setDevices] = useState<{ serial: string; model: string; state: string }[] | null>(null);
+  const [shots, setShots] = useState<{ url: string; device: string; time: string }[]>([]);
+  const [busy, setBusy] = useState(false);
+  const st = useJob(job);
+  useEffect(() => {
+    const r = st.result;
+    if (!r) return;
+    if (r.status === "ok") {
+      const e = r.data.edit;
+      setAnswer([e.summary || e.answer || "Done.", ...(r.data.build ? [r.data.build.status === "SUCCESS" ? "A new app file was built." : "The new app file could not be built — see the Build tab."] : [])].join(" "));
+      onChanged();
+    } else if (r.status !== "cancelled") setAnswer(r.message);
+    setJob(null);
+  }, [st.result]);
+  const apply = async () => {
+    if (!settings?.model) { toast("Select an AI model first (AI Models).", "err"); return; }
+    try { setAnswer(""); setJob(await api.startModify(id, change.trim(), rebuild)); setChange(""); } catch (e) { toast(errorText(e), "err"); }
+  };
+  const realShot = async (serial: string, name: string) => {
+    setBusy(true);
+    try {
+      if (report?.delivery) await api.installApk(serial, report.delivery.apk_path);
+      const r = await api.deviceScreenshot(id, serial, true);
+      setShots((x) => [{ url: r.data_url, device: name, time: new Date().toLocaleTimeString() }, ...x]);
+      setDevices(null);
+    } catch (e) { toast(errorText(e), "err"); }
+    setBusy(false);
+  };
   return (
     <div className="page">
+      <div className="panel" style={{ marginBottom: 16 }}>
+        <h3>Describe a change</h3>
+        <div className="row">
+          <input className="input grow" placeholder="e.g. Make the background dark blue and put the settings button at the top right" value={change}
+            onChange={(e) => setChange(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && change.trim() && !job) apply(); }} disabled={!!job} />
+          <button className="btn primary" disabled={!change.trim() || !!job} onClick={apply}><Send />Apply</button>
+        </div>
+        <div className="row" style={{ marginTop: 8 }}>
+          <label className="check small"><input type="checkbox" checked={rebuild} onChange={(e) => setRebuild(e.target.checked)} />Also build a new app file afterwards</label>
+          <span className="hint">The preview below updates when the change is done. Every change can be undone in History.</span>
+        </div>
+        {job && <div style={{ marginTop: 10 }}><Activity job={st} /></div>}
+        {answer && !job && <div className="msg ai" style={{ marginTop: 10 }}>{answer}</div>}
+      </div>
       <div className="row wrap" style={{ marginBottom: 16 }}>
         <div className="seg"><button className={!dark ? "on" : ""} onClick={() => setDark(false)}>Light</button><button className={dark ? "on" : ""} onClick={() => setDark(true)}>Dark</button></div>
         <div className="seg"><button className={!landscape ? "on" : ""} onClick={() => setLandscape(false)}>Portrait</button><button className={landscape ? "on" : ""} onClick={() => setLandscape(true)}>Landscape</button></div>
-        <span className="hint">Static mockups generated from the specification. The real app is the APK: install it or run it in the emulator.</span>
+        <span className="hint">These pictures are drawn from your app plan (a preview). To see the real app, use a phone or emulator →</span>
         <span className="grow" />
-        <button className="btn" onClick={() => api.avds().then(setAvds).catch((e) => toast(errorText(e), "err"))}><Smartphone />Android emulator</button>
+        <button className="btn" onClick={() => api.devices().then(setDevices).catch((e) => toast(errorText(e), "err"))}><Smartphone />See the real app</button>
+        <button className="btn ghost" onClick={() => api.avds().then(setAvds).catch((e) => toast(errorText(e), "err"))}>Start emulator</button>
       </div>
+      {shots.length > 0 && (
+        <div className="panel" style={{ marginBottom: 16 }}>
+          <h3>Real app screenshots</h3>
+          <div className="row wrap" style={{ gap: 20, alignItems: "flex-start" }}>
+            {shots.map((x, i) => <div key={i} className="col" style={{ alignItems: "center" }}><img className="shot" src={x.url} alt="Screenshot of the running app" /><div className="small muted">{x.device} · {x.time}</div></div>)}
+          </div>
+        </div>
+      )}
       <div className="row wrap" style={{ gap: 28, alignItems: "flex-start" }}>
         {spec.screens.map((s) => (
           <div key={s.id} className="col" style={{ alignItems: "center" }}>
             <PhoneMockup spec={spec} screenId={s.id} dark={dark} landscape={landscape} />
-            <div className="small muted">{s.title} · {s.kind}</div>
+            <div className="small muted">{s.title}</div>
           </div>
         ))}
       </div>
+      {devices && (
+        <Modal title="See the real app" onClose={() => setDevices(null)}>
+          {!report?.delivery && <p className="small muted">Tip: build the app first (Build APK). Without a new build, the version that is already installed on the device is shown.</p>}
+          {devices.length === 0 ? <p className="muted">No phone or emulator found. Connect a phone with USB debugging, or start an emulator.</p> :
+            devices.map((d) => (
+              <div key={d.serial} className="row" style={{ padding: "6px 0" }}>
+                <Smartphone size={18} /><span className="grow">{d.model || d.serial}</span>
+                <button className="btn sm" disabled={busy || d.state !== "device"} onClick={() => realShot(d.serial, d.model || d.serial)}>{busy ? <Spinner /> : null}{report?.delivery ? "Install, start & take a picture" : "Start & take a picture"}</button>
+              </div>
+            ))}
+        </Modal>
+      )}
       {avds && (
         <Modal title="Android emulator" onClose={() => setAvds(null)}>
-          {avds.length === 0 ? <p className="muted">No virtual device (AVD) found. Create one with <span className="mono">avdmanager create avd</span> (see README) — the emulator is optional and not needed to build APKs.</p> :
-            avds.map((a) => <div key={a} className="row" style={{ padding: "6px 0" }}><span className="grow">{a}</span><button className="btn sm" onClick={() => api.startEmulator(a).then(() => toast("Emulator starting… install the APK from the Build tab once it has booted.", "ok")).catch((e) => toast(errorText(e), "err"))}>Start</button></div>)}
-          {report?.delivery && <p className="small muted">After the emulator has started, use "Install on connected device" on the Build tab to install and launch-test {report.delivery.apk_file}.</p>}
+          {avds.length === 0 ? <p className="muted">No virtual device found. The emulator is optional; see the README for how to add one. A real phone works too.</p> :
+            avds.map((a) => <div key={a} className="row" style={{ padding: "6px 0" }}><span className="grow">{a}</span><button className="btn sm" onClick={() => api.startEmulator(a).then(() => toast("The emulator is starting. When it shows the home screen, press “See the real app”.", "ok")).catch((e) => toast(errorText(e), "err"))}>Start</button></div>)}
         </Modal>
       )}
     </div>

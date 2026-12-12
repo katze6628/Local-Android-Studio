@@ -92,3 +92,23 @@ pub fn start_emulator(s: &Settings, avd: &str) -> AppResult<()> {
         .spawn().map_err(|e| AppError::msg(format!("Could not start the emulator: {e}")))?;
     Ok(())
 }
+
+/// Screenshot of what is on the device screen right now, saved as PNG at `dest`.
+pub async fn screenshot(s: &Settings, serial: &str, dest: &Path) -> AppResult<()> {
+    if !valid_serial(serial) { return Err(AppError::Security("invalid device id".into())); }
+    let adb = |args: &[&str]| Program::Adb(std::env::temp_dir(), [vec!["-s", serial], args.to_vec()].concat().into_iter().map(String::from).collect());
+    let r = run(&adb(&["shell", "screencap", "-p", "/sdcard/las-screenshot.png"]), s, opts(30)).await?;
+    if !r.ok() { return Err(AppError::msg(format!("The screenshot could not be taken: {}", r.output.trim()))); }
+    if let Some(p) = dest.parent() { std::fs::create_dir_all(p)?; }
+    let r = run(&adb(&["pull", "/sdcard/las-screenshot.png", &dest.to_string_lossy()]), s, opts(60)).await?;
+    let _ = run(&adb(&["shell", "rm", "-f", "/sdcard/las-screenshot.png"]), s, opts(20)).await;
+    if !r.ok() || !dest.is_file() { return Err(AppError::msg(format!("The screenshot could not be copied: {}", r.output.trim()))); }
+    Ok(())
+}
+
+/// Start the installed app (without reinstalling).
+pub async fn launch(s: &Settings, serial: &str, package: &str) -> AppResult<()> {
+    if !valid_serial(serial) || !crate::security::valid_package(package) { return Err(AppError::Security("invalid device or package".into())); }
+    let r = run(&Program::Adb(std::env::temp_dir(), ["-s", serial, "shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"].iter().map(|x| x.to_string()).collect()), s, opts(60)).await?;
+    if r.ok() { Ok(()) } else { Err(AppError::msg(format!("The app could not be started: {}", r.output.trim()))) }
+}

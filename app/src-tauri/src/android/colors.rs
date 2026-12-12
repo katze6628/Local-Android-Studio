@@ -39,6 +39,11 @@ pub struct Scheme {
 
 /// Build light and dark schemes for a style.
 pub fn schemes(primary: &str, secondary: &str, style: &str) -> (Scheme, Scheme) {
+    schemes_with_background(primary, secondary, style, None)
+}
+
+/// Like `schemes`, with an optional background color chosen by the user (used in light and dark mode).
+pub fn schemes_with_background(primary: &str, secondary: &str, style: &str, background: Option<&str>) -> (Scheme, Scheme) {
     let p = Rgb::parse(primary);
     let s = Rgb::parse(secondary);
     let tertiary = s.mix(p, 0.5).mix(Rgb(0.9, 0.4, 0.4), 0.25);
@@ -50,10 +55,18 @@ pub fn schemes(primary: &str, secondary: &str, style: &str) -> (Scheme, Scheme) 
         "modern_saas" => (Rgb(0.98, 0.98, 0.99), WHITE, Rgb(0.04, 0.04, 0.06), Rgb(0.08, 0.08, 0.10)),
         _ => (p.mix(WHITE, 0.96), p.mix(WHITE, 0.98), p.mix(BLACK, 0.92), p.mix(BLACK, 0.88)),
     };
-    let light = build(p, s, tertiary, bg_l, surf_l, false);
+    let (bg_l, surf_l, bg_d, surf_d) = match background {
+        Some(b) => {
+            let bg = Rgb::parse(b);
+            let surf = bg.mix(bg.on(), 0.08);
+            (bg, surf, bg, surf)
+        }
+        None => (bg_l, surf_l, bg_d, surf_d),
+    };
+    let light = build(p, s, tertiary, bg_l, surf_l, background.map(|b| Rgb::parse(b).lum() < 0.4).unwrap_or(false));
     let pd = p.mix(WHITE, 0.30);
     let sd = s.mix(WHITE, 0.30);
-    let dark = build(pd, sd, tertiary.mix(WHITE, 0.3), bg_d, surf_d, true);
+    let dark = build(pd, sd, tertiary.mix(WHITE, 0.3), bg_d, surf_d, background.map(|b| Rgb::parse(b).lum() < 0.4).unwrap_or(true));
     (light, dark)
 }
 
@@ -88,5 +101,10 @@ mod tests {
         assert_eq!(Rgb::parse("#6750A4").kt(), "Color(0xFF6750A4)");
         let (l, d) = schemes("#6750A4", "#625B71", "material3");
         assert_eq!(l.entries.len(), d.entries.len());
+        let (l, _) = schemes_with_background("#6750A4", "#625B71", "material3", Some("#0B1E3F"));
+        let bg = l.entries.iter().find(|e| e.0 == "background").unwrap().1;
+        let on = l.entries.iter().find(|e| e.0 == "onBackground").unwrap().1;
+        assert_eq!(bg.hex(), "#0B1E3F");
+        assert_eq!(on, WHITE, "text stays readable on a dark background");
     }
 }

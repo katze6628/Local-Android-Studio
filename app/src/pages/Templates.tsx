@@ -6,7 +6,7 @@ import { useJob } from "../lib/useJob";
 import type { AppSpec, TemplateInfo } from "../lib/types";
 import type { Nav } from "../App";
 import { Modal, Spinner, useToast } from "../components/ui";
-import { Console, StageList } from "../components/Pipeline";
+import { BuildProgress } from "../components/Pipeline";
 import { PhoneMockup } from "../components/PhoneMockup";
 
 export default function Templates({ nav }: { nav: Nav }) {
@@ -34,10 +34,7 @@ export default function Templates({ nav }: { nav: Nav }) {
     return (
       <div className="page">
         <div className="page-head"><div><h1>Building {name || sel?.name}</h1><p>Template apps are generated without AI and compiled into a real APK.</p></div><button className="btn danger" onClick={() => api.cancelJob(job)}><Square />Cancel</button></div>
-        <div className="grid" style={{ gridTemplateColumns: "300px minmax(0,1fr)" }}>
-          <div className="panel"><StageList job={st} /></div>
-          <Console lines={st.log} height={600} />
-        </div>
+        <BuildProgress job={st} />
       </div>
     );
   }

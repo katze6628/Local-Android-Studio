@@ -36,6 +36,7 @@ Answer with ONE JSON object and nothing else:
   "theme_mode": "dark|light|system",
   "primary_color": "#RRGGBB",
   "secondary_color": "#RRGGBB",
+  "background_color": "#RRGGBB only when the user asks for a specific background color, otherwise omit",
   "icon_glyph": "one of: check, star, home, heart, chart, music, chat, bolt, note, cart, sun, calendar",
   "features": [{{"name": "...", "description": "...", "screens": ["ScreenId", ...]}}],
   "entities": [{{"name": "PascalCaseSingular", "fields": [{{"name": "camelCase", "type": "String|Int|Long|Double|Boolean|Date", "required": true}}]}}],
@@ -139,7 +140,7 @@ pub fn fix_user(path: &str, errors: &str, code: &str, contract: &str) -> String 
     format!("FILE: {path}\n\nCOMPILER ERRORS (line numbers refer to the full file below):\n{errors}\n\nFULL FILE:\n{numbered}\nCONTRACT:\n{contract}\n\nReturn the corrected file body now (no package, no imports).")
 }
 
-pub const EDIT_PLAN_SYSTEM: &str = r#"You are the AI assistant inside an Android app generator. The user asks for a change to an existing app.
+pub const EDIT_PLAN_SYSTEM: &str = r##"You are the AI assistant inside an Android app generator. The user asks for a change to an existing app.
 You receive the current specification (JSON) and the list of screens. Plan the change.
 Answer with ONE JSON object and nothing else:
 {
@@ -150,9 +151,11 @@ Answer with ONE JSON object and nothing else:
 }
 Rules:
 - Colors, theme, app name, design, new or removed screens, new or changed data fields and permissions are changes to "spec".
+  The background color is spec.background_color ("#RRGGBB"); primary/secondary colors are spec.primary_color / spec.secondary_color.
+- Placing or adding buttons, texts or sections on a screen is a "modify" instruction for that screen (e.g. "add an IconButton with Icons.Filled.Settings in the AppScreen actions (top right) that opens Routes.Settings").
 - A new screen is added to spec.screens (it is then written automatically); do not also list it in "modify".
 - List an existing screen in "modify" only if its code must change. Keep screen ids stable.
-- Never remove screens, entities or fields unless the user asks for it."#;
+- Never remove screens, entities or fields unless the user asks for it."##;
 
 pub fn edit_screen_user(spec: &AppSpec, screen_id: &str, contract: &str, current: &str, instructions: &str, request: &str) -> String {
     let s = spec.screen(screen_id).unwrap();

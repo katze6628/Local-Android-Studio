@@ -29,11 +29,13 @@ export interface JobState {
   log: string[];
   tokens: string;
   notices: string[];
+  /** Plain-language activity for the user (explain events). */
+  activity: { stage: string; status: string; message: string }[];
   progress?: { status: string; completed: number; total: number };
   result?: { status: string; message: string; data: any };
 }
 
-const empty = (): JobState => ({ running: false, stages: {}, log: [], tokens: "", notices: [] });
+const empty = (): JobState => ({ running: false, stages: {}, log: [], tokens: "", notices: [], activity: [] });
 
 function apply(s: JobState, batch: PipelineEvent[]): JobState {
   const n: JobState = { ...s, stages: { ...s.stages } };
@@ -56,6 +58,12 @@ function apply(s: JobState, batch: PipelineEvent[]): JobState {
         n.notices = [...n.notices, e.message];
         log = [...log, `⚠ ${e.message}`];
         break;
+      case "explain": {
+        const last = n.activity[n.activity.length - 1];
+        if (!last || last.message !== e.message) n.activity = [...n.activity, { stage: e.stage, status: e.status, message: e.message }];
+        log = [...log, `» ${e.message}`];
+        break;
+      }
       case "progress":
         n.progress = { status: e.message, completed: e.data?.completed ?? 0, total: e.data?.total ?? 0 };
         break;

@@ -55,9 +55,15 @@ def answer_for(messages):
     if "ONE screen file" in system:
         m = re.search(r"```kotlin\n(.*?)```", user, re.S)
         code = m.group(1) if m else ""
+        if "Icons.Filled.Settings in the AppScreen actions" in user:
+            code = code.replace("AppScreen(title = ", "AppScreen(actions = { IconButton(onClick = { nav.open(Routes.Settings) }) { Icon(Icons.Filled.Settings, contentDescription = \"Settings\") } }, title = ", 1)
         if "SCREEN TO WRITE: DashboardScreen" in user:
             code = code.replace("    AppScreen(", "    UndefinedThing()\n    AppScreen(", 1)
         return "```kotlin\n" + code + "```"
+    if "inside an Android app generator" in system and "background" in user.split("USER REQUEST:")[-1].lower():
+        return json.dumps({"summary": "Made the background dark blue and added a settings button at the top right of the dashboard.", "answer": "",
+                           "spec": {"background_color": "#0B1E3F"},
+                           "modify": [{"screen": "Dashboard", "instructions": "add an IconButton with Icons.Filled.Settings in the AppScreen actions that opens Routes.Settings"}]})
     if "inside an Android app generator" in system:
         return json.dumps({"summary": "Changed the primary color to blue and added a statistics screen.", "answer": "",
                            "spec": {"primary_color": "#1E66F5", "screens": SPEC["screens"] + [

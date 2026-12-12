@@ -11,7 +11,7 @@ function mix(hex: string, target: string, t: number): string {
 
 export interface MockTheme { bg: string; surface: string; text: string; muted: string; primary: string; secondary: string; onPrimary: string; radius: number; spacing: number; tokens: DesignTokens; dark: boolean }
 
-export function mockTheme(spec: { primary_color: string; secondary_color: string; theme_mode: string; design: DesignTokens }, forceDark?: boolean): MockTheme {
+export function mockTheme(spec: { primary_color: string; secondary_color: string; theme_mode: string; design: DesignTokens; background_color?: string | null }, forceDark?: boolean): MockTheme {
   const dark = forceDark ?? (spec.theme_mode === "dark" || (spec.theme_mode === "system" && window.matchMedia?.("(prefers-color-scheme: dark)").matches));
   const p = spec.primary_color || "#6750A4";
   const style = spec.design.style;
@@ -21,9 +21,17 @@ export function mockTheme(spec: { primary_color: string; secondary_color: string
   if (style === "gaming") { bg = dark ? "#08080f" : "#f2f4f8"; surface = dark ? "#12121e" : "#ffffff"; }
   if (style === "neumorphism") { bg = dark ? "#292e36" : "#e6ebf1"; surface = bg; }
   if (style === "ios") { bg = dark ? "#000000" : "#f2f2f7"; surface = dark ? "#1c1c1e" : "#ffffff"; }
+  let textOverride: string | null = null;
+  if (spec.background_color && /^#[0-9a-fA-F]{6}$/.test(spec.background_color)) {
+    bg = spec.background_color;
+    const v = parseInt(bg.slice(1), 16);
+    const l = (0.299 * ((v >> 16) & 255) + 0.587 * ((v >> 8) & 255) + 0.114 * (v & 255)) / 255;
+    surface = mix(bg, l < 0.5 ? "#ffffff" : "#000000", 0.08);
+    textOverride = l < 0.5 ? "#ececf1" : "#16161a";
+  }
   const lum = (() => { const v = parseInt(p.replace("#", ""), 16); const r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255; return (0.299 * r + 0.587 * g + 0.114 * b) / 255; })();
   return {
-    bg, surface, text: dark ? "#ececf1" : "#16161a", muted: dark ? "#9b9ba6" : "#646470",
+    bg, surface, text: textOverride ?? (dark ? "#ececf1" : "#16161a"), muted: textOverride ? (textOverride === "#ececf1" ? "#a9abb8" : "#646470") : (dark ? "#9b9ba6" : "#646470"),
     primary: dark ? mix(p, "#ffffff", 0.25) : p, secondary: spec.secondary_color || "#625B71",
     onPrimary: lum > 0.6 ? "#111" : "#fff", radius: spec.design.corner_radius, spacing: spec.design.spacing, tokens: spec.design, dark,
   };

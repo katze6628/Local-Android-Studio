@@ -204,6 +204,18 @@ pub async fn ai_delete(state: State<'_, AppState>, name: String, confirmed: bool
     ollama::delete(&state.settings().ollama_url, &name).await
 }
 
+#[tauri::command]
+pub fn model_stats(state: State<AppState>) -> AppResult<Value> {
+    Ok(json!({"real_builds": state.db.model_stats()?, "benchmarks": state.db.benchmarks()?}))
+}
+
+/// Run the benchmark for a model in the background (result: BenchmarkResult).
+#[tauri::command]
+pub fn benchmark_start(state: State<AppState>, app: AppHandle, model: String, with_build: bool) -> AppResult<String> {
+    if model.trim().is_empty() { return Err(AppError::msg("Choose a model to test.")); }
+    Ok(spawn_job(&state, &app, move |eng| async move { eng.benchmark(&model, with_build).await }))
+}
+
 // ------------------------------------------------------------------ generation
 
 #[tauri::command]
@@ -428,6 +440,23 @@ pub async fn list_avds(state: State<'_, AppState>) -> AppResult<Vec<String>> { d
 
 #[tauri::command]
 pub fn start_emulator(state: State<AppState>, avd: String) -> AppResult<()> { device::start_emulator(&state.settings(), &avd) }
+
+/// Start the installed app on a device, take a screenshot of the real running app and return it as a data URL.
+/// The picture is also kept in the project (.las/screenshots/).
+#[tauri::command]
+pub async fn device_screenshot(state: State<'_, AppState>, id: String, serial: String, launch: bool) -> AppResult<Value> {
+    use base64::Engine as _;
+    let s = state.settings();
+    let row = state.db.project(&id)?.ok_or_else(|| AppError::msg("Unknown project"))?;
+    if launch {
+        device::launch(&s, &serial, &row.package).await?;
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    }
+    let dest = PathBuf::from(&row.path).join(".las/screenshots").join(format!("{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    device::screenshot(&s, &serial, &dest).await?;
+    let bytes = std::fs::read(&dest)?;
+    Ok(json!({"path": dest, "data_url": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))}))
+}
 
 // ------------------------------------------------------------------ signing
 

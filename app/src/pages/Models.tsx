@@ -5,6 +5,7 @@ import { bytes } from "../lib/format";
 import { useJob } from "../lib/useJob";
 import type { ModelInfo, ProviderStatus, Recommendation, Settings } from "../lib/types";
 import { Empty, Modal, Spinner, useToast } from "../components/ui";
+import { ModelCompare, ModelRoles } from "../components/ModelCompare";
 
 export default function Models({ settings, onChange }: { settings: Settings | null; onChange: (s: Settings) => void }) {
   const toast = useToast();
@@ -84,6 +85,8 @@ export default function Models({ settings, onChange }: { settings: Settings | nu
           })}
         </div>
       ))}
+      {providers && settings && providers.some((p) => p.models.length > 0) && <ModelRoles settings={settings} providers={providers} onChange={onChange} />}
+      {providers && providers.some((p) => p.models.length > 0) && <ModelCompare providers={providers} />}
       {providers && providers.every((p) => p.models.length === 0) && <div className="panel" style={{ marginBottom: 18 }}><Empty title="No local model installed yet">Download one below (Ollama), or load a model in LM Studio / llama.cpp and press “Detect again”.</Empty></div>}
 
       <div className="panel flat">

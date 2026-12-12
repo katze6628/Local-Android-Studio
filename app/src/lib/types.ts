@@ -7,6 +7,9 @@ export interface Settings {
   builds_dir: string;
   provider: "ollama" | "lmstudio" | "openai";
   model: string;
+  model_analysis: string;
+  model_code: string;
+  model_fix: string;
   ollama_url: string;
   lmstudio_url: string;
   openai_url: string;
@@ -101,7 +104,7 @@ export interface Feature { name: string; description: string; screens: string[] 
 export interface AppSpec {
   name: string; package: string; description: string; overview: string;
   min_sdk: number; target_sdk: number; orientation: string; theme_mode: string;
-  primary_color: string; secondary_color: string; design: DesignTokens; icon_glyph: string;
+  primary_color: string; secondary_color: string; background_color?: string | null; design: DesignTokens; icon_glyph: string;
   custom_icon_png?: string | null; features: Feature[]; screens: Screen[]; entities: Entity[];
   start_screen: string; permissions: string[]; external_integrations: string[]; architecture: string; ui_mode: string;
 }
@@ -116,7 +119,7 @@ export interface SpecProposal { spec: AppSpec; notes: string[]; questions: strin
 
 export interface PipelineEvent {
   job: string;
-  kind: "stage" | "log" | "token" | "notice" | "done" | "error" | "result" | "progress";
+  kind: "stage" | "log" | "token" | "notice" | "explain" | "done" | "error" | "result" | "progress";
   stage: string;
   status: string;
   message: string;
@@ -149,6 +152,29 @@ export interface BuildReport {
   delivery?: Delivery | null; validation?: Validation | null; screens: ScreenReport[];
   features: { name: string; description: string; screens: string[]; status: string; detail: string[] }[];
   tests: Check[]; errors: BuildError[]; log_path?: string | null; notes: string[];
+  plain?: { title: string; explanation: string; what_you_can_do: string[] } | null;
+  repairs: string[];
+  repair_log: RepairEntry[];
+  project_checks: { name: string; status: string; detail: string }[];
+  risks: { file: string; screen: string; line: number; kind: string; detail: string; plain: string }[];
+  quality: { level: string; title: string; explanation: string };
+  model: string;
+}
+
+export interface RepairEntry {
+  attempt: number; file: string; area: string; errors: number; causes: string[]; action: string; detail: string; plain: string;
+}
+
+export interface BenchmarkResult {
+  model: string; provider: string; planning: number; compose: number; kotlin: number; problem_solving: number; code_quality: number;
+  tokens_per_second: number; tokens_exact: boolean; memory_bytes: number; memory_gpu_bytes: number;
+  android_build?: boolean | null; android_build_attempts: number; overall: number;
+  tasks: { name: string; score: number; seconds: number; tokens_per_second: number; details: string[] }[];
+}
+
+export interface ModelStat {
+  model: string; builds: number; successful: number; success_rate: number; avg_attempts: number; avg_duration_ms: number;
+  ai_screens: number; fallback_screens: number; ai_screen_rate: number; avg_fix_rounds: number;
 }
 
 export interface ProjectRow {

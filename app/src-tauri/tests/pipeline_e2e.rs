@@ -117,6 +117,21 @@ fn generation_fix_loop_validation_and_modification() {
     let spec = las_lib::pipeline::edit::load_spec(&dir).unwrap();
     let r2 = rt.block_on(eng.build_and_deliver(&id, &dir, &spec, "debug", true, edit.fallbacks.clone(), edit.screens.clone(), vec![])).unwrap();
     assert_eq!(r2.attempts, 1, "the modified project builds at the first attempt");
+    // ---- Natural-language change from the preview
+    let edit = rt.block_on(eng.modify(&id, "Make the background dark blue and put the settings button at the top right")).expect("preview change");
+    let colors = std::fs::read_to_string(dir.join("app/src/main/java/com/example/todotest/ui/theme/Color.kt")).unwrap();
+    assert!(colors.contains("background = Color(0xFF0B1E3F)"), "background color applied");
+    let dash = std::fs::read_to_string(dir.join("app/src/main/java/com/example/todotest/ui/screens/DashboardScreen.kt")).unwrap();
+    assert!(dash.contains("actions = { IconButton(onClick = { nav.open(Routes.Settings) })"), "settings button added top right");
+    assert!(edit.changed_files.iter().any(|f| f.ends_with("DashboardScreen.kt")));
     let history = rt.block_on(las_lib::pipeline::history::log(&dir, &eng.settings)).unwrap();
     assert!(history.len() >= 3, "{}", history.len());
+
+    // ---- Model benchmark runs end to end and is stored for comparison
+    let b = rt.block_on(eng.benchmark("mock-coder:7b", false)).expect("benchmark");
+    assert_eq!(b.tasks.len(), 3);
+    assert!(b.planning >= 70.0, "valid spec JSON scores well: {}", b.planning);
+    assert!(b.compose < 100.0, "the mock does not implement the requested changes");
+    assert!(b.tokens_per_second > 0.0 || !b.tokens_exact);
+    assert_eq!(eng.db.benchmarks().unwrap()[0]["model"], "mock-coder:7b");
 }

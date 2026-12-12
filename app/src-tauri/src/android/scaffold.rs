@@ -4,7 +4,6 @@
 //! theme, navigation, data layer, shared components) is generated here from the spec, not by the AI.
 //! The AI writes the screens (ui/screens/*Screen.kt) on top of this, against a fixed, documented API
 //! (see `contract`). This is what makes local models reliable enough to end in a real APK.
-use crate::android::colors::schemes;
 use crate::android::icons::glyph_path;
 use crate::android::spec::{humanize, lower_camel, repo_property, AppSpec, Entity, Field};
 use crate::android::{generic, versions as v};
@@ -68,7 +67,7 @@ pub fn generate(spec: &AppSpec) -> Generated {
     f.push(("app/src/main/AndroidManifest.xml".into(), manifest(spec)));
     f.push(("app/src/main/res/values/strings.xml".into(),
         format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">{}</string>\n</resources>\n", xml_escape(&spec.name))));
-    let (light, dark) = schemes(&spec.primary_color, &spec.secondary_color, &spec.design.style);
+    let (light, dark) = crate::android::colors::schemes_with_background(&spec.primary_color, &spec.secondary_color, &spec.design.style, spec.background_color.as_deref());
     let bg_light = light.entries.iter().find(|e| e.0 == "background").unwrap().1.hex();
     let bg_dark = dark.entries.iter().find(|e| e.0 == "background").unwrap().1.hex();
     f.push(("app/src/main/res/values/colors.xml".into(), format!(
@@ -817,7 +816,7 @@ fun AppRoot() {
 "#;
 
 fn color_kt(spec: &AppSpec) -> String {
-    let (light, dark) = schemes(&spec.primary_color, &spec.secondary_color, &spec.design.style);
+    let (light, dark) = crate::android::colors::schemes_with_background(&spec.primary_color, &spec.secondary_color, &spec.design.style, spec.background_color.as_deref());
     let block = |name: &str, s: &crate::android::colors::Scheme, f: &str| {
         let mut o = format!("val {name} = {f}(\n");
         for (k, c) in &s.entries {

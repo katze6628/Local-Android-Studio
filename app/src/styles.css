@@ -273,3 +273,24 @@ table.t tr.click:hover td { background: var(--hover); }
 .kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border2); background: var(--bg2); }
 pre.code { margin: 0; }
 details summary { cursor: pointer; color: var(--muted); }
+
+/* plain-language activity feed */
+.activity { max-height: 420px; overflow: auto; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.act { display: flex; gap: 10px; align-items: flex-start; line-height: 1.45; }
+.act-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); margin-top: 7px; flex: none; }
+.act.ok .act-dot { background: var(--accent); }
+.act.failed .act-dot { background: var(--danger); }
+.act.warning .act-dot { background: var(--warn); }
+.act.running .act-dot { background: var(--info); }
+.quality { display: flex; gap: 14px; align-items: flex-start; }
+.quality .lvl { display: flex; gap: 4px; margin-top: 8px; }
+.quality .lvl span { height: 6px; width: 34px; border-radius: 3px; background: var(--border2); }
+.quality .lvl span.on { background: var(--accent); }
+.plain-box { border-radius: var(--radius-lg); padding: 18px; border: 1px solid var(--border); background: var(--panel); }
+.plain-box h2 { margin: 0 0 6px; font-size: 18px; }
+.plain-box p { margin: 0 0 10px; white-space: pre-wrap; }
+.score { display: inline-flex; min-width: 42px; justify-content: center; padding: 2px 6px; border-radius: 6px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.score.hi { background: var(--accent-soft); color: var(--accent); }
+.score.mid { background: var(--warn-soft); color: var(--warn); }
+.score.lo { background: var(--danger-soft); color: var(--danger); }
+.shot { max-height: 560px; border-radius: 18px; border: 1px solid var(--border2); box-shadow: var(--shadow); }

@@ -7,12 +7,13 @@ import { useJob } from "../lib/useJob";
 import type { AppSpec, DesignStyle, DesignTokens, Entity, Screen, Settings, SpecProposal, UserConfig } from "../lib/types";
 import type { Nav } from "../App";
 import { StyleCards } from "../components/StyleCards";
-import { Console, StageList, TokenStream } from "../components/Pipeline";
+import { BuildProgress } from "../components/Pipeline";
 import { PhoneMockup } from "../components/PhoneMockup";
 import { useToast } from "../components/ui";
 
 const EXAMPLE = "Build a modern expense tracking app with a dashboard, transaction history, charts, categories, budgets and settings.";
-const KINDS = ["dashboard", "list", "form", "detail", "stats", "settings", "login", "register", "custom"];
+const KINDS: [string, string][] = [["dashboard", "Overview / home"], ["list", "List of items"], ["form", "Add / edit form"], ["detail", "Item details"],
+  ["stats", "Statistics & charts"], ["settings", "Settings"], ["login", "Sign in"], ["register", "Create account"], ["custom", "Something else"], ["designed", "Designed visually"]];
 const ICONS = ["AccountBox", "AccountCircle", "Add", "AddCircle", "ArrowBack", "ArrowDropDown", "ArrowForward", "Build", "Call", "Check", "CheckCircle", "Clear", "Close", "Create", "DateRange", "Delete", "Done", "Edit", "Email", "ExitToApp", "Face", "Favorite", "FavoriteBorder", "Home", "Info", "KeyboardArrowDown", "KeyboardArrowLeft", "KeyboardArrowRight", "KeyboardArrowUp", "List", "LocationOn", "Lock", "MailOutline", "Menu", "MoreVert", "Notifications", "Person", "Phone", "Place", "PlayArrow", "Refresh", "Search", "Send", "Settings", "Share", "ShoppingCart", "Star", "ThumbUp", "Warning"];
 const TYPES = ["String", "Int", "Long", "Double", "Boolean", "Date"];
 
@@ -99,17 +100,11 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
     return (
       <div className="page">
         <div className="page-head">
-          <div><h1>Building {proposal?.spec.name}</h1><p>The AI writes the code, Gradle compiles it, errors are fixed automatically, and the APK is verified.</p></div>
-          {genState.running && <button className="btn danger" onClick={() => genJob && api.cancelJob(genJob)}><Square />Cancel</button>}
+          <div><h1>Making {proposal?.spec.name}</h1><p>I write the app, build it, repair mistakes on my own and check the result. You can follow along below — no action needed.</p></div>
+          {genState.running && <button className="btn danger" onClick={() => genJob && api.cancelJob(genJob)}><Square />Stop</button>}
         </div>
-        <div className="grid" style={{ gridTemplateColumns: "320px minmax(0,1fr)" }}>
-          <div className="panel"><StageList job={genState} /></div>
-          <div className="col" style={{ minWidth: 0 }}>
-            <TokenStream text={genState.tokens} />
-            <Console lines={genState.log} height={genState.tokens ? 420 : 600} />
-            {genState.result?.status === "error" && <div className="panel" style={{ borderColor: "var(--danger)" }}><b>Stopped:</b> {genState.result.message}<div className="row" style={{ marginTop: 10 }}><button className="btn" onClick={() => setStep("spec")}>Back to the specification</button></div></div>}
-          </div>
-        </div>
+        <BuildProgress job={genState} />
+        {genState.result?.status === "error" && <div className="plain-box" style={{ borderColor: "var(--danger)", marginTop: 14 }}><h2>I had to stop</h2><p>{genState.result.message}</p><div className="row"><button className="btn" onClick={() => setStep("spec")}>Back to the plan</button></div></div>}
       </div>
     );
   }
@@ -118,25 +113,22 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
     return (
       <div className="page">
         <div className="page-head">
-          <div><h1>Application specification</h1><p>Review what will be built. You can change anything before the APK is generated.</p></div>
+          <div><h1>Your app plan</h1><p>This is what I'm going to build. Change anything you like, then press “Build my app”.</p></div>
           <div className="row">
             <button className="btn" onClick={() => { setStep("describe"); setSpecJob(null); }}><ArrowLeft />Back</button>
             {proposal && (
               <>
-                <div className="seg">{["debug", "release", "bundle"].map((b) => <button key={b} className={buildType === b ? "on" : ""} onClick={() => setBuildType(b)}>{b === "debug" ? "Debug APK" : b === "release" ? "Release APK" : "AAB"}</button>)}</div>
-                <button className="btn primary lg" onClick={startBuild}><Rocket />Generate APK</button>
+                <div className="seg">{["debug", "release", "bundle"].map((b) => <button key={b} className={buildType === b ? "on" : ""} onClick={() => setBuildType(b)}>{b === "debug" ? "For testing" : b === "release" ? "For publishing" : "For app stores (AAB)"}</button>)}</div>
+                <button className="btn primary lg" onClick={startBuild}><Rocket />Build my app</button>
               </>
             )}
           </div>
         </div>
         {!proposal && (
-          <div className="grid" style={{ gridTemplateColumns: "320px minmax(0,1fr)" }}>
-            <div className="panel"><StageList job={specState} only={["analysis", "specification"]} />
-              {specState.running && <button className="btn danger sm" style={{ marginTop: 10 }} onClick={() => specJob && api.cancelJob(specJob)}><Square />Cancel</button>}
-              {specState.result && specState.result.status !== "ok" && <div style={{ marginTop: 12 }}><div className="small" style={{ color: "var(--danger)" }}>{specState.result.message}</div><button className="btn sm" style={{ marginTop: 8 }} onClick={() => startSpec()}>Try again</button></div>}
-            </div>
-            <div className="col"><TokenStream text={specState.tokens} /><Console lines={specState.log} height={300} /></div>
-          </div>
+          <>
+            <BuildProgress job={specState} only={["analysis", "specification"]} onCancel={() => specJob && api.cancelJob(specJob)} />
+            {specState.result && specState.result.status !== "ok" && <div className="plain-box" style={{ marginTop: 14 }}><h2>That didn't work</h2><p>{specState.result.message}</p><button className="btn" onClick={() => startSpec()}>Try again</button></div>}
+          </>
         )}
         {proposal && <SpecReview proposal={proposal} setProposal={setProposal} answers={answers} setAnswers={setAnswers} onAnswer={() => startSpec(answers)} />}
       </div>
@@ -145,14 +137,14 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
 
   return (
     <div className="page">
-      <div className="page-head"><div><h1>Create Android App</h1><p>Describe the app. Everything else has sensible defaults.</p></div></div>
+      <div className="page-head"><div><h1>Create Android App</h1><p>Describe the app you want in your own words. No programming knowledge needed — I take care of the rest.</p></div></div>
       <div className="col" style={{ gap: 14 }}>
         <textarea className="textarea prompt" placeholder="Describe the Android application you want to create..." value={prompt} onChange={(e) => setPrompt(e.target.value)} autoFocus />
         <div className="row wrap">
           <button className="btn ghost sm" onClick={() => setPrompt(EXAMPLE)}><Sparkles />Use an example</button>
           <span className="hint">Mention screens, data to store, login, charts, colors, dark theme… The AI asks only when something essential is missing.</span>
           <span className="grow" />
-          <button className="btn primary lg" disabled={prompt.trim().length < 10} onClick={() => startSpec()}><Wand2 />Design my app</button>
+          <button className="btn primary lg" disabled={prompt.trim().length < 10} onClick={() => startSpec()}><Wand2 />Plan my app</button>
         </div>
 
         <Section title="Design style" open>
@@ -262,12 +254,12 @@ function SpecReview({ proposal, setProposal, answers, setAnswers, onAnswer }: {
         <div className="panel flat">
           <div className="panel-row"><b>Screens ({s.screens.length})</b><span className="grow" /><button className="btn sm" onClick={() => set({ screens: [...s.screens, { id: `Screen${s.screens.length + 1}`, title: "New screen", description: "", kind: "custom", entity: null, in_bottom_nav: false, icon: "Star", layout: "" }] })}><Plus />Add screen</button></div>
           <table className="t">
-            <thead><tr><th>Title</th><th>Kind</th><th>Data</th><th>Icon</th><th>Tab</th><th>Description</th><th /></tr></thead>
+            <thead><tr><th>Title</th><th>Type of screen</th><th>Shows data</th><th>Icon</th><th title="Shown in the bottom bar">In bottom bar</th><th>What's on it</th><th /></tr></thead>
             <tbody>
               {s.screens.map((sc, i) => (
                 <tr key={i} onClick={() => setPreview(sc.id)} style={{ background: preview === sc.id ? "var(--hover)" : undefined }}>
                   <td><input className="input" value={sc.title} onChange={(e) => setScreen(i, { title: e.target.value })} /><div className="small faint mono">{sc.id}Screen</div></td>
-                  <td><select className="select" value={sc.kind} onChange={(e) => setScreen(i, { kind: e.target.value })}>{KINDS.map((k) => <option key={k}>{k}</option>)}</select></td>
+                  <td><select className="select" value={sc.kind} onChange={(e) => setScreen(i, { kind: e.target.value })}>{KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></td>
                   <td><select className="select" value={sc.entity ?? ""} onChange={(e) => setScreen(i, { entity: e.target.value || null })}><option value="">—</option>{entityNames.map((n) => <option key={n}>{n}</option>)}</select></td>
                   <td><select className="select" value={sc.icon} onChange={(e) => setScreen(i, { icon: e.target.value })}>{ICONS.map((k) => <option key={k}>{k}</option>)}</select></td>
                   <td><input type="checkbox" checked={sc.in_bottom_nav} onChange={(e) => setScreen(i, { in_bottom_nav: e.target.checked })} /></td>
@@ -280,7 +272,7 @@ function SpecReview({ proposal, setProposal, answers, setAnswers, onAnswer }: {
         </div>
 
         <div className="panel">
-          <h3>Data model<span className="right"><button className="btn sm" onClick={() => set({ entities: [...s.entities, { name: `Item${s.entities.length + 1}`, fields: [{ name: "title", type: "String", required: true, label: "Title" }] }] })}><Plus />Add entity</button></span></h3>
+          <h3>Information the app stores<span className="right"><button className="btn sm" onClick={() => set({ entities: [...s.entities, { name: `Item${s.entities.length + 1}`, fields: [{ name: "title", type: "String", required: true, label: "Title" }] }] })}><Plus />Add entity</button></span></h3>
           {s.entities.length === 0 && <div className="small muted">No stored data.</div>}
           <div className="grid g2">
             {s.entities.map((e, i) => (
@@ -304,7 +296,7 @@ function SpecReview({ proposal, setProposal, answers, setAnswers, onAnswer }: {
         </div>
 
         <div className="panel">
-          <h3>Technical architecture</h3>
+          <h3>Technical details</h3>
           <div className="small muted">{s.architecture}</div>
           <div className="row wrap" style={{ marginTop: 8 }}>
             <span className="badge">minSdk {s.min_sdk}</span><span className="badge">targetSdk {s.target_sdk}</span><span className="badge">start: {s.start_screen}</span>

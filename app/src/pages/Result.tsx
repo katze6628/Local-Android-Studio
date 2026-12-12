@@ -5,7 +5,7 @@ import { useJob } from "../lib/useJob";
 import type { BuildReport } from "../lib/types";
 import type { Nav } from "../App";
 import { ApkResult } from "../components/ApkResult";
-import { Console, StageList } from "../components/Pipeline";
+import { BuildProgress } from "../components/Pipeline";
 import { useToast } from "../components/ui";
 
 /** The dedicated APK delivery screen (also used after a rebuild). */
@@ -30,17 +30,14 @@ export default function Result({ nav, report: initial }: { nav: Nav; report: Bui
   if (job) {
     return (
       <div className="page">
-        <div className="page-head"><div><h1>Rebuilding</h1></div><button className="btn danger" onClick={() => api.cancelJob(job)}><Square />Cancel</button></div>
-        <div className="grid" style={{ gridTemplateColumns: "300px minmax(0,1fr)" }}>
-          <div className="panel"><StageList job={st} only={["build", "fix", "apk", "delivery"]} /></div>
-          <Console lines={st.log} height={560} />
-        </div>
+        <div className="page-head"><div><h1>Building again</h1></div><button className="btn danger" onClick={() => api.cancelJob(job)}><Square />Cancel</button></div>
+        <BuildProgress job={st} only={["validation", "build", "fix", "apk", "delivery"]} />
       </div>
     );
   }
   return (
     <div className="page">
-      <div className="page-head"><div><h1>{report.status === "SUCCESS" ? "Your APK is ready" : "Generation finished without an APK"}</h1><p className="mono small">{report.project_dir}</p></div></div>
+      <div className="page-head"><div><h1>{report.status === "SUCCESS" ? "Your app is ready" : "Your app isn't finished yet"}</h1><p className="mono small">{report.project_dir}</p></div></div>
       <ApkResult report={report} color={color} onRebuild={rebuild} onEdit={() => nav({ name: "app", id: report.project_id })} />
     </div>
   );

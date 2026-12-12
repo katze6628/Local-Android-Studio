@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  AppSpec, BuildReport, BuildRow, DesignNode, DesignStyle, Device, ModelInfo, PipelineEvent, ProjectRow,
+  AppSpec, BenchmarkResult, BuildReport, BuildRow, ModelStat, DesignNode, DesignStyle, Device, ModelInfo, PipelineEvent, ProjectRow,
   ProviderStatus, Recommendation, Settings, SigningPublic, SystemInfo, TemplateInfo, ToolCheck, UserConfig, Version,
 } from "./types";
 
@@ -20,6 +20,9 @@ export const api = {
   aiRecommend: () => invoke<Recommendation[]>("ai_recommend"),
   aiPull: (name: string) => invoke<string>("ai_pull", { name }),
   aiDelete: (name: string) => invoke<void>("ai_delete", { name, confirmed: true }),
+  modelStats: () => invoke<{ real_builds: ModelStat[]; benchmarks: { model: string; provider: string; created: string; result: BenchmarkResult }[] }>("model_stats"),
+  benchmarkStart: (model: string, withBuild: boolean) => invoke<string>("benchmark_start", { model, withBuild }),
+  deviceScreenshot: (id: string, serial: string, launch: boolean) => invoke<{ path: string; data_url: string }>("device_screenshot", { id, serial, launch }),
 
   designStyles: () => invoke<DesignStyle[]>("design_styles"),
   startSpec: (prompt: string, config: UserConfig) => invoke<string>("start_spec", { prompt, config }),

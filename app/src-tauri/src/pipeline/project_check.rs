@@ -269,6 +269,21 @@ mod tests {
     }
 
     #[test]
+    fn every_template_passes_all_checks() {
+        let d = tempfile::tempdir().unwrap();
+        let tpl = d.path().join("tpl");
+        std::fs::create_dir_all(&tpl).unwrap();
+        std::fs::write(tpl.join("gradlew"), "#!/bin/sh\n").unwrap();
+        for t in crate::android::templates::list() {
+            let spec = crate::android::templates::spec(t.id, "", "").unwrap();
+            let p = d.path().join(t.id);
+            write_project(&p, &spec, Path::new("/sdk"), &tpl, true).unwrap();
+            let r = check_project(&p, &spec);
+            for c in &r.checks { assert_eq!(c.status, "passed", "{}: {}: {}", t.id, c.name, c.detail); }
+        }
+    }
+
+    #[test]
     fn finds_broken_navigation_resources_and_risks() {
         let (d, spec) = project();
         let p = d.path().join("p");

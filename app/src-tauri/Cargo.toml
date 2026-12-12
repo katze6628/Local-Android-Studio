@@ -1,6 +1,6 @@
 [package]
 name = "local-android-studio"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local Android Studio: describe an Android app, get a real APK, built with local AI"
 authors = ["katze6628"]
 license = "GPL-3.0-or-later"
@@ -36,6 +36,7 @@ chrono = { version = "0.4", features = ["serde", "clock"] }
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
 hex = "0.4"
+base64 = "0.22"
 regex = "1"
 walkdir = "2"
 dirs = "5"

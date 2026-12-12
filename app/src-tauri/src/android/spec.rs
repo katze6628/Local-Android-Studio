@@ -70,6 +70,9 @@ pub struct AppSpec {
     pub theme_mode: String,
     pub primary_color: String,
     pub secondary_color: String,
+    /// Optional background color (#RRGGBB) overriding the style's background.
+    #[serde(default)]
+    pub background_color: Option<String>,
     pub design: DesignTokens,
     /// One of icons::GLYPHS
     pub icon_glyph: String,
@@ -392,6 +395,7 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
         theme_mode,
         primary_color: primary,
         secondary_color: secondary,
+        background_color: valid_hex(&s(raw, "background_color")),
         design,
         icon_glyph: glyph,
         custom_icon_png: cfg.custom_icon_png.clone(),

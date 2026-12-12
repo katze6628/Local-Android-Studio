@@ -4,6 +4,7 @@
 //!   local-android-studio cli generate "<prompt>" [--build debug]        (needs a configured local AI model)
 //!   local-android-studio cli build <project-id-or-dir> [--build debug]
 //!   local-android-studio cli modify <project-id-or-dir> "<request>"     (AI change, then rebuild)
+//!   local-android-studio cli benchmark <model> [--with-build]            (measure a local model)
 //!   local-android-studio cli validate <file.apk> <package>
 //!   local-android-studio cli templates
 //!   local-android-studio cli check
@@ -129,6 +130,18 @@ pub fn main(args: Vec<String>) -> i32 {
                 let spec = match load_spec(&dir) { Ok(s) => s, Err(e) => { eprintln!("{e}"); return 1 } };
                 match eng.build_and_deliver(&id, &dir, &spec, &build_type, true, edit.fallbacks.clone(), edit.screens.clone(), edit.notes.clone()).await {
                     Ok(r) => { let ok = r.status == "SUCCESS"; finish(serde_json::json!({"edit": edit, "build": r}), ok) }
+                    Err(e) => { eprintln!("error: {e}"); 1 }
+                }
+            }
+            "benchmark" => {
+                let Some(model) = arg(&args, "--model").or_else(|| args.get(1).cloned().filter(|a| !a.starts_with("--"))) else { eprintln!("usage: cli benchmark <model> [--with-build]"); return 2 };
+                let eng = engine_with(settings_for(&args).await);
+                match eng.benchmark(&model, args.iter().any(|a| a == "--with-build")).await {
+                    Ok(r) => {
+                        eprintln!("planning {} · compose {} · kotlin {} · problem solving {} · code quality {} · {:.1} tok/s{} · overall {}",
+                            r.planning, r.compose, r.kotlin, r.problem_solving, r.code_quality, r.tokens_per_second, if r.tokens_exact { "" } else { " (estimated)" }, r.overall);
+                        finish(serde_json::to_value(r).unwrap(), true)
+                    }
                     Err(e) => { eprintln!("error: {e}"); 1 }
                 }
             }
