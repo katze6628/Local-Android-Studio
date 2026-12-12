@@ -8,6 +8,8 @@
 //!   local-android-studio cli templates
 //!   local-android-studio cli check
 //!
+//! Options for AI commands: --model NAME (e.g. qwen2.5-coder:14b), --provider ollama|lmstudio|openai.
+//!
 //! Progress goes to stderr, the final report as JSON to stdout. The exit code is 0 only when a valid,
 //! verified APK was produced (or the check passed).
 use crate::android::{spec::UserConfig, templates};
@@ -23,8 +25,28 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
 
-fn engine() -> Engine {
-    let settings = config::load();
+/// Settings for this run: `--model` / `--provider` override the saved choice; with no model chosen and
+/// exactly one installed Ollama model, that model is used.
+async fn settings_for(args: &[String]) -> config::Settings {
+    let mut s = config::load();
+    if let Some(p) = arg(args, "--provider") { s.provider = p; }
+    if let Some(m) = arg(args, "--model") {
+        s.model = m;
+    } else if s.model.trim().is_empty() && s.provider == "ollama" {
+        if let Ok(models) = crate::ai::ollama::list(&s.ollama_url).await {
+            if models.len() == 1 {
+                eprintln!("No model selected; using the only installed model: {}", models[0].name);
+                s.model = models[0].name.clone();
+            } else if !models.is_empty() {
+                eprintln!("No model selected. Installed models: {}", models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "));
+                eprintln!("Choose one with --model NAME, or in the app under 'AI Models' › Use.");
+            }
+        }
+    }
+    s
+}
+
+fn engine_with(settings: config::Settings) -> Engine {
     let db = Arc::new(Db::open_default().unwrap_or_else(|e| { eprintln!("database: {e}"); std::process::exit(2) }));
     let _ = std::fs::create_dir_all(&settings.projects_dir);
     let _ = std::fs::create_dir_all(&settings.builds_dir);
@@ -70,7 +92,7 @@ pub fn main(args: Vec<String>) -> i32 {
                 let name = arg(&args, "--name").unwrap_or_default();
                 let pkg = arg(&args, "--package").unwrap_or_default();
                 let Some(spec) = templates::spec(id, &name, &pkg) else { eprintln!("unknown template {id}"); return 2 };
-                let eng = engine();
+                let eng = engine_with(settings_for(&args).await);
                 match eng.generate(spec, &format!("Template {id}"), None, false, &build_type).await {
                     Ok(r) => { let ok = r.status == "SUCCESS"; finish(serde_json::to_value(r).unwrap(), ok) }
                     Err(e) => { eprintln!("error: {e}"); 1 }
@@ -78,7 +100,7 @@ pub fn main(args: Vec<String>) -> i32 {
             }
             "generate" => {
                 let Some(prompt) = args.get(1) else { eprintln!("usage: cli generate \"<prompt>\""); return 2 };
-                let eng = engine();
+                let eng = engine_with(settings_for(&args).await);
                 let p = match eng.propose_spec(prompt, &UserConfig::default()).await { Ok(p) => p, Err(e) => { eprintln!("error: {e}"); return 1 } };
                 for q in &p.questions { eprintln!("question from the AI (continuing with defaults): {q}"); }
                 match eng.generate(p.spec, prompt, None, true, &build_type).await {
@@ -88,7 +110,7 @@ pub fn main(args: Vec<String>) -> i32 {
             }
             "build" => {
                 let Some(target) = args.get(1) else { eprintln!("usage: cli build <project-id-or-dir>"); return 2 };
-                let eng = engine();
+                let eng = engine_with(settings_for(&args).await);
                 let Some((id, dir)) = resolve_project(&eng, target) else { eprintln!("unknown project {target}"); return 2 };
                 let spec = match load_spec(&dir) { Ok(s) => s, Err(e) => { eprintln!("{e}"); return 2 } };
                 match eng.build_and_deliver(&id, &dir, &spec, &build_type, true, HashMap::new(), vec![], vec![]).await {
@@ -98,7 +120,7 @@ pub fn main(args: Vec<String>) -> i32 {
             }
             "modify" => {
                 let (Some(target), Some(request)) = (args.get(1), args.get(2)) else { eprintln!("usage: cli modify <project-id-or-dir> \"<request>\""); return 2 };
-                let eng = engine();
+                let eng = engine_with(settings_for(&args).await);
                 let Some((id, dir)) = resolve_project(&eng, target) else { eprintln!("unknown project {target}"); return 2 };
                 let edit = match eng.modify(&id, request).await { Ok(e) => e, Err(e) => { eprintln!("error: {e}"); return 1 } };
                 eprintln!("{}", if edit.summary.is_empty() { &edit.answer } else { &edit.summary });

@@ -195,7 +195,7 @@ The same engine works headless:
 ```bash
 local-android-studio cli templates                         # list templates
 local-android-studio cli template todo --name "My Tasks"   # build a template into an APK (no AI)
-local-android-studio cli generate "A habit tracker with streaks and a dark theme"   # full AI pipeline
+local-android-studio cli generate "A habit tracker with streaks and a dark theme" --model qwen2.5-coder:14b   # full AI pipeline
 local-android-studio cli build <project-id-or-folder> --build release
 local-android-studio cli validate app.apk com.example.app
 local-android-studio cli check                             # toolchain + AI status
