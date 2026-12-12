@@ -152,7 +152,7 @@ pub enum Program {
 
 pub const ALLOWED_GRADLE_TASKS: &[&str] = &[
     "assembleDebug", "assembleRelease", "bundleRelease", "bundleDebug", "lintDebug", "testDebugUnitTest",
-    "clean", "--offline", "--console=plain", "--stacktrace", "--no-daemon", "--warning-mode=summary",
+    "connectedDebugAndroidTest", "clean", "--offline", "--console=plain", "--stacktrace", "--no-daemon", "--warning-mode=summary",
     "--build-cache", "-q",
 ];
 

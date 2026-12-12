@@ -14,6 +14,10 @@ pub const LIFECYCLE: &str = "2.8.7";
 pub const ACTIVITY_COMPOSE: &str = "1.9.3";
 pub const NAVIGATION_COMPOSE: &str = "2.8.5";
 pub const JUNIT: &str = "4.13.2";
+/// Instrumented tests (run on a device or emulator).
+pub const ANDROIDX_TEST_EXT_JUNIT: &str = "1.2.1";
+pub const ANDROIDX_TEST_RUNNER: &str = "1.6.2";
+pub const ANDROIDX_TEST_CORE: &str = "1.6.1";
 pub const JVM_TARGET: &str = "17";
 
 /// Android API level -> marketing version, for the UI.

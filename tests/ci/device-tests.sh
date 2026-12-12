@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Runs on an Android emulator in CI, for every generated project in ~/AndroidProjects:
+#   1. install the delivered APK, start it, check it is still running after 5 s
+#   2. drive it with 500 random events (monkey) and fail on any crash or ANR
+#   3. run the generated instrumented tests (data must survive an app restart)
+set -u
+results=()
+fail=0
+for proj in "$HOME"/AndroidProjects/*/; do
+  name="$(basename "$proj")"
+  [ "$name" = "Builds" ] && continue
+  [ -f "$proj/.las/spec.json" ] || continue
+  pkg="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["package"])' "$proj/.las/spec.json")"
+  apk="$(ls "$HOME/AndroidProjects/Builds/$name/"*-debug.apk 2>/dev/null | head -n1)"
+  echo "::group::$name ($pkg)"
+  status="ok"
+  if [ -z "$apk" ]; then echo "no APK"; status="no-apk"; fail=1; echo "::endgroup::"; results+=("$name: $status"); continue; fi
+  adb install -r "$apk" >/dev/null || { status="install-failed"; }
+  if [ "$status" = ok ]; then
+    adb logcat -c
+    adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+    sleep 5
+    if [ -z "$(adb shell pidof "$pkg" | tr -d '\r')" ]; then status="not-running-after-start"; fi
+  fi
+  if [ "$status" = ok ]; then
+    out="$(adb shell monkey -p "$pkg" --pct-syskeys 0 --pct-appswitch 0 --throttle 40 -s 42 -v 500 2>&1)"
+    if echo "$out" | grep -qE "// CRASH|// NOT RESPONDING|Monkey aborted"; then
+      status="crash-during-random-input"
+      echo "$out" | grep -A20 -E "// CRASH|NOT RESPONDING" | head -40
+      adb logcat -d -b crash | tail -40
+    fi
+  fi
+  if [ "$status" = ok ]; then
+    if ! (cd "$proj" && ./gradlew connectedDebugAndroidTest --console=plain -q > /tmp/at.log 2>&1); then
+      status="instrumented-tests-failed"; tail -40 /tmp/at.log
+    fi
+  fi
+  [ "$status" = ok ] || fail=1
+  results+=("$name: $status")
+  echo "::endgroup::"
+  adb uninstall "$pkg" >/dev/null 2>&1 || true
+done
+echo "==== Device test results ===="
+printf '%s\n' "${results[@]}"
+exit $fail
