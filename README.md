@@ -53,8 +53,8 @@ Official targets: **Debian 12 Bookworm, Debian 13 Trixie** (x86_64). Also suppor
 See [requirements.md](requirements.md) for hardware and the full dependency list.
 
 ```bash
-git clone https://github.com/katze6628/katzeandroidai.git
-cd katzeandroidai
+git clone https://github.com/katze6628/Local-Android-Studio.git
+cd Local-Android-Studio
 chmod +x install.sh
 ./install.sh
 ```

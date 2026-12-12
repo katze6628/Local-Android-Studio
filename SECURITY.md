@@ -26,4 +26,4 @@ produces as untrusted.
 ## Reporting a vulnerability
 
 Please open a private security advisory on GitHub (Security › Report a vulnerability) for
-`katze6628/katzeandroidai`, or an issue without exploit details.
+`katze6628/Local-Android-Studio`, or an issue without exploit details.
