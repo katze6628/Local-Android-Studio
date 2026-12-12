@@ -1,0 +1,456 @@
+//! Baseline screens, generated deterministically from the spec.
+//!
+//! They serve three purposes:
+//! 1. Templates: the template library builds complete, working apps from them without any AI.
+//! 2. Starting point: the AI receives the baseline of a screen and improves/extends it, which is far more
+//!    reliable for small local models than writing a screen from nothing.
+//! 3. Safety net: if the AI version of a screen still does not compile after the allowed fix attempts,
+//!    the baseline is restored and this is reported to the user (never hidden).
+use crate::android::scaffold::kt_string;
+use crate::android::spec::{humanize, repo_property, AppSpec, Entity, Field, Screen};
+
+/// Imports every screen file gets. The AI is told not to write imports; this header is added instead.
+pub fn standard_imports(pkg: &str) -> String {
+    format!(
+        "import android.widget.Toast
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.style.*
+import androidx.compose.ui.unit.*
+import {pkg}.data.*
+import {pkg}.data.model.*
+import {pkg}.navigation.*
+import {pkg}.ui.components.*
+import {pkg}.ui.theme.*
+import {pkg}.util.*
+")
+}
+
+pub fn file_header(spec: &AppSpec) -> String {
+    format!("package {}.ui.screens\n\n{}\n", spec.package, standard_imports(&spec.package))
+}
+
+fn title_field(e: &Entity) -> &Field {
+    e.fields.iter().find(|f| f.ty == "String").unwrap_or(&e.fields[0])
+}
+
+fn bool_field(e: &Entity) -> Option<&Field> {
+    e.fields.iter().find(|f| f.ty == "Boolean")
+}
+
+fn subtitle_expr(e: &Entity, var: &str) -> String {
+    let title = &title_field(e).name;
+    if let Some(d) = e.fields.iter().find(|f| f.ty == "Date") {
+        return format!("Formatters.date({var}.{})", d.name);
+    }
+    if let Some(s) = e.fields.iter().find(|f| f.ty == "String" && &f.name != title) {
+        return format!("{var}.{}", s.name);
+    }
+    if let Some(n) = e.fields.iter().find(|f| matches!(f.ty.as_str(), "Int" | "Long" | "Double")) {
+        let v = if n.ty == "Double" { format!("Formatters.number({var}.{})", n.name) } else { format!("{var}.{}.toString()", n.name) };
+        return format!("{} + \": \" + {v}", kt_string(&n.label));
+    }
+    format!("Formatters.date({var}.createdAt)")
+}
+
+pub fn baseline_screen(spec: &AppSpec, s: &Screen) -> String {
+    let body = match s.kind.as_str() {
+        "list" => list(spec, s),
+        "form" => form(spec, s),
+        "detail" => detail(spec, s),
+        "dashboard" => dashboard(spec, s),
+        "stats" => stats(spec, s),
+        "settings" => settings(spec, s),
+        "login" => login(spec, s),
+        "register" => register(spec, s),
+        _ => custom(spec, s),
+    };
+    format!("{}{}", file_header(spec), body)
+}
+
+fn entity_of<'a>(spec: &'a AppSpec, s: &Screen) -> Option<&'a Entity> {
+    s.entity.as_deref().and_then(|e| spec.entity(e)).or_else(|| spec.entities.first())
+}
+
+fn signature(s: &Screen) -> String {
+    format!("@OptIn(ExperimentalMaterial3Api::class)\n@Composable\nfun {}Screen(nav: AppNavigator, itemId: Long = -1L) {{\n", s.id)
+}
+
+fn back_expr(s: &Screen) -> &'static str {
+    if s.in_bottom_nav { "false" } else { "nav.canGoBack()" }
+}
+
+fn list(spec: &AppSpec, s: &Screen) -> String {
+    let Some(e) = entity_of(spec, s) else { return custom(spec, s) };
+    let repo = repo_property(&e.name);
+    let title = &title_field(e).name;
+    let form_route = spec.screen_for("form", &e.name).map(|f| format!("Routes.{}", f.id));
+    let detail_route = spec.screen_for("detail", &e.name).map(|f| format!("Routes.{}", f.id));
+    let open_route = detail_route.clone().or(form_route.clone());
+    let search: Vec<String> = e.fields.iter().filter(|f| f.ty == "String").map(|f| format!("it.{}.contains(query, ignoreCase = true)", f.name)).collect();
+    let b = bool_field(e);
+    let mut o = signature(s);
+    o.push_str(&format!("    val items by AppData.{repo}.items.collectAsState()\n"));
+    o.push_str("    var query by remember { mutableStateOf(\"\") }\n");
+    if b.is_some() { o.push_str("    var filter by remember { mutableStateOf(\"All\") }\n"); }
+    o.push_str(&format!("    var toDelete by remember {{ mutableStateOf<{}?>(null) }}\n", e.name));
+    o.push_str("    val visible = items\n");
+    o.push_str(&format!("        .filter {{ query.isBlank() || {} }}\n", if search.is_empty() { "true".into() } else { search.join(" || ") }));
+    if let Some(b) = b {
+        o.push_str(&format!("        .filter {{ when (filter) {{ \"Open\" -> !it.{0}; \"Done\" -> it.{0}; else -> true }} }}\n", b.name));
+    }
+    o.push_str("        .sortedByDescending { it.createdAt }\n\n");
+    o.push_str(&format!("    AppScreen(\n        title = {},\n        nav = nav,\n        showBack = {},\n", kt_string(&s.title), back_expr(s)));
+    if let Some(f) = &form_route {
+        o.push_str(&format!("        floatingActionButton = {{\n            FloatingActionButton(onClick = {{ nav.open({f}) }}) {{\n                Icon(Icons.Filled.Add, contentDescription = \"Add\")\n            }}\n        }},\n"));
+    }
+    o.push_str("    ) { padding ->\n");
+    o.push_str("        Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = AppTokens.Spacing)) {\n");
+    o.push_str("            SearchField(value = query, onValueChange = { query = it }, placeholder = \"Search\")\n");
+    if b.is_some() {
+        o.push_str("            Spacer(Modifier.height(AppTokens.SpacingSmall))\n            Row(horizontalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall)) {\n                listOf(\"All\", \"Open\", \"Done\").forEach { f ->\n                    FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f) })\n                }\n            }\n");
+    }
+    o.push_str(&format!("            if (visible.isEmpty()) {{\n                EmptyState(\n                    title = if (items.isEmpty()) \"Nothing here yet\" else \"No matches\",\n                    message = if (items.isEmpty()) \"{}\" else \"Try another search or filter.\",\n                    icon = Icons.Filled.{},\n                )\n            }} else {{\n",
+        if form_route.is_some() { "Tap + to add the first one." } else { "Items you add will appear here." }, s.icon));
+    o.push_str("                LazyColumn(\n                    verticalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall),\n                    contentPadding = PaddingValues(top = AppTokens.SpacingSmall, bottom = 96.dp),\n                ) {\n");
+    o.push_str("                    items(visible, key = { it.id }) { item ->\n");
+    let click = open_route.as_ref().map(|r| format!("onClick = {{ nav.open({r}, item.id) }}")).unwrap_or_default();
+    o.push_str(&format!("                        AppCard({click}) {{\n                            Row(verticalAlignment = Alignment.CenterVertically) {{\n"));
+    if let Some(b) = b {
+        o.push_str(&format!("                                Checkbox(checked = item.{0}, onCheckedChange = {{ AppData.{repo}.update(item.copy({0} = it)) }})\n", b.name));
+    }
+    let deco = b.map(|b| format!(",\n                                        textDecoration = if (item.{}) TextDecoration.LineThrough else null", b.name)).unwrap_or_default();
+    o.push_str(&format!("                                Column(modifier = Modifier.weight(1f)) {{\n                                    Text(\n                                        item.{title}.ifBlank {{ \"(untitled)\" }},\n                                        style = MaterialTheme.typography.titleMedium,\n                                        maxLines = 2,\n                                        overflow = TextOverflow.Ellipsis{deco},\n                                    )\n"));
+    o.push_str(&format!("                                    Text(\n                                        {},\n                                        style = MaterialTheme.typography.bodyMedium,\n                                        color = MaterialTheme.colorScheme.onSurfaceVariant,\n                                        maxLines = 1,\n                                        overflow = TextOverflow.Ellipsis,\n                                    )\n                                }}\n", subtitle_expr(e, "item")));
+    o.push_str("                                IconButton(onClick = { toDelete = item }) {\n                                    Icon(Icons.Filled.Delete, contentDescription = \"Delete\")\n                                }\n");
+    o.push_str("                            }\n                        }\n                    }\n                }\n            }\n        }\n    }\n\n");
+    o.push_str(&format!("    toDelete?.let {{ item ->\n        ConfirmDialog(\n            title = \"Delete this item?\",\n            text = \"This cannot be undone.\",\n            onConfirm = {{ AppData.{repo}.delete(item.id) }},\n            onDismiss = {{ toDelete = null }},\n        )\n    }}\n}}\n"));
+    o
+}
+
+fn field_state(f: &Field) -> String {
+    match f.ty.as_str() {
+        "String" => format!("    var {0} by remember(itemId) {{ mutableStateOf(existing?.{0} ?: \"\") }}\n", f.name),
+        "Int" | "Long" | "Double" => format!("    var {0} by remember(itemId) {{ mutableStateOf(existing?.{0}?.let {{ {1} }} ?: \"\") }}\n", f.name,
+            if f.ty == "Double" { "Formatters.number(it)" } else { "it.toString()" }),
+        "Boolean" => format!("    var {0} by remember(itemId) {{ mutableStateOf(existing?.{0} ?: false) }}\n", f.name),
+        _ => format!("    var {0} by remember(itemId) {{ mutableStateOf(existing?.{0} ?: System.currentTimeMillis()) }}\n", f.name),
+    }
+}
+
+fn field_input(f: &Field) -> String {
+    let label = format!("{}{}", f.label, if f.required { " *" } else { "" });
+    match f.ty.as_str() {
+        "String" => {
+            let multi = ["note", "description", "content", "body", "text", "comment", "message", "detail", "instruction"].iter().any(|k| f.name.to_lowercase().contains(k));
+            format!("            OutlinedTextField(\n                value = {0},\n                onValueChange = {{ {0} = it }},\n                label = {{ Text({1}) }},\n                modifier = Modifier.fillMaxWidth(),\n                {2}\n                shape = RoundedCornerShape(AppTokens.CornerRadius),\n            )\n",
+                f.name, kt_string(&label), if multi { "minLines = 3," } else { "singleLine = true," })
+        }
+        "Int" | "Long" => format!("            NumberField(value = {0}, onValueChange = {{ {0} = it }}, label = {1})\n", f.name, kt_string(&label)),
+        "Double" => format!("            NumberField(value = {0}, onValueChange = {{ {0} = it }}, label = {1}, decimal = true)\n", f.name, kt_string(&label)),
+        "Boolean" => format!("            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {{\n                Text({1}, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)\n                Switch(checked = {0}, onCheckedChange = {{ {0} = it }})\n            }}\n", f.name, kt_string(&f.label)),
+        _ => format!("            OutlinedButton(onClick = {{ pickDate(context, {0}) {{ {0} = it }} }}, modifier = Modifier.fillMaxWidth()) {{\n                Icon(Icons.Filled.DateRange, contentDescription = null)\n                Spacer(Modifier.width(8.dp))\n                Text({1} + \": \" + Formatters.date({0}))\n            }}\n", f.name, kt_string(&f.label)),
+    }
+}
+
+fn field_value(f: &Field) -> String {
+    match f.ty.as_str() {
+        "String" => format!("{} = {}.trim()", f.name, f.name),
+        "Int" => format!("{0} = {0}.toIntOrNull() ?: 0", f.name),
+        "Long" => format!("{0} = {0}.toLongOrNull() ?: 0L", f.name),
+        "Double" => format!("{0} = {0}.replace(',', '.').toDoubleOrNull() ?: 0.0", f.name),
+        _ => format!("{0} = {0}", f.name),
+    }
+}
+
+fn form(spec: &AppSpec, s: &Screen) -> String {
+    let Some(e) = entity_of(spec, s) else { return custom(spec, s) };
+    let repo = repo_property(&e.name);
+    let noun = humanize(&e.name).to_lowercase();
+    let mut o = signature(s);
+    o.push_str(&format!("    val existing = remember(itemId) {{ if (itemId > 0) AppData.{repo}.get(itemId) else null }}\n"));
+    for f in &e.fields { o.push_str(&field_state(f)); }
+    o.push_str("    var error by remember { mutableStateOf<String?>(null) }\n    var confirmDelete by remember { mutableStateOf(false) }\n    val context = LocalContext.current\n\n");
+    o.push_str(&format!("    AppScreen(\n        title = if (existing == null) {} else {},\n        nav = nav,\n        showBack = true,\n", kt_string(&format!("New {noun}")), kt_string(&format!("Edit {noun}"))));
+    o.push_str("        actions = {\n            if (existing != null) {\n                IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Filled.Delete, contentDescription = \"Delete\") }\n            }\n        },\n    ) { padding ->\n");
+    o.push_str("        Column(\n            modifier = Modifier\n                .fillMaxSize()\n                .padding(padding)\n                .verticalScroll(rememberScrollState())\n                .padding(AppTokens.Spacing),\n            verticalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall),\n        ) {\n");
+    for f in &e.fields { o.push_str(&field_input(f)); }
+    o.push_str("            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }\n            Spacer(Modifier.height(AppTokens.Spacing))\n");
+    let checks: Vec<String> = e.fields.iter().filter(|f| f.required && f.ty == "String")
+        .map(|f| format!("{}.isBlank() -> error = {}", f.name, kt_string(&format!("Please fill in {}", f.label.to_lowercase())))).collect();
+    let values: Vec<String> = e.fields.iter().map(field_value).collect();
+    o.push_str("            AppButton(\n                text = \"Save\",\n                icon = Icons.Filled.Done,\n                modifier = Modifier.fillMaxWidth(),\n                onClick = {\n                    when {\n");
+    for c in &checks { o.push_str(&format!("                        {c}\n")); }
+    o.push_str(&format!("                        else -> {{\n                            val item = (existing ?: {}()).copy(\n", e.name));
+    for v in &values { o.push_str(&format!("                                {v},\n")); }
+    o.push_str(&format!("                            )\n                            AppData.{repo}.upsert(item)\n                            Toast.makeText(context, \"Saved\", Toast.LENGTH_SHORT).show()\n                            nav.back()\n                        }}\n                    }}\n                }},\n            )\n        }}\n    }}\n\n"));
+    o.push_str(&format!("    if (confirmDelete && existing != null) {{\n        ConfirmDialog(\n            title = \"Delete this {noun}?\",\n            text = \"This cannot be undone.\",\n            onConfirm = {{\n                AppData.{repo}.delete(existing.id)\n                nav.back()\n            }},\n            onDismiss = {{ confirmDelete = false }},\n        )\n    }}\n}}\n"));
+    o
+}
+
+fn value_text(f: &Field, var: &str) -> String {
+    match f.ty.as_str() {
+        "Date" => format!("Formatters.date({var}.{})", f.name),
+        "Double" => format!("Formatters.number({var}.{})", f.name),
+        "Boolean" => format!("if ({var}.{}) \"Yes\" else \"No\"", f.name),
+        "String" => format!("{var}.{}.ifBlank {{ \"—\" }}", f.name),
+        _ => format!("{var}.{}.toString()", f.name),
+    }
+}
+
+fn detail(spec: &AppSpec, s: &Screen) -> String {
+    let Some(e) = entity_of(spec, s) else { return custom(spec, s) };
+    let repo = repo_property(&e.name);
+    let form = spec.screen_for("form", &e.name).map(|f| f.id.clone());
+    let mut o = signature(s);
+    o.push_str(&format!("    val items by AppData.{repo}.items.collectAsState()\n    val item = items.firstOrNull {{ it.id == itemId }}\n\n"));
+    o.push_str(&format!("    AppScreen(\n        title = {},\n        nav = nav,\n        showBack = true,\n", kt_string(&s.title)));
+    if let Some(f) = &form {
+        o.push_str(&format!("        actions = {{\n            if (item != null) {{\n                IconButton(onClick = {{ nav.open(Routes.{f}, item.id) }}) {{ Icon(Icons.Filled.Edit, contentDescription = \"Edit\") }}\n            }}\n        }},\n"));
+    }
+    o.push_str("    ) { padding ->\n        if (item == null) {\n            EmptyState(title = \"Not found\", message = \"This item no longer exists.\", icon = Icons.Filled.Info, modifier = Modifier.padding(padding))\n        } else {\n");
+    o.push_str("            Column(\n                modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.Spacing),\n                verticalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall),\n            ) {\n                AppCard {\n");
+    for f in &e.fields {
+        o.push_str(&format!("                    Text({}, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)\n                    Text({}, style = MaterialTheme.typography.bodyLarge)\n                    Spacer(Modifier.height(AppTokens.SpacingSmall))\n", kt_string(&f.label), value_text(f, "item")));
+    }
+    o.push_str("                    Text(\"Created \" + Formatters.dateTime(item.createdAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n                }\n            }\n        }\n    }\n}\n");
+    o
+}
+
+fn dashboard(spec: &AppSpec, s: &Screen) -> String {
+    let mut o = signature(s);
+    for e in &spec.entities {
+        let r = repo_property(&e.name);
+        o.push_str(&format!("    val {r} by AppData.{r}.items.collectAsState()\n"));
+    }
+    let auth = spec.has_auth();
+    if auth { o.push_str("    val user by AppData.auth.currentUser.collectAsState()\n"); }
+    o.push_str(&format!("\n    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->\n", kt_string(&s.title), back_expr(s)));
+    o.push_str("        LazyColumn(\n            modifier = Modifier.fillMaxSize().padding(padding),\n            contentPadding = PaddingValues(AppTokens.Spacing),\n            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),\n        ) {\n");
+    let greet = if auth { "\"Hello, \" + AppData.auth.displayName(user)".to_string() } else { kt_string(&format!("Welcome to {}", spec.name)) };
+    o.push_str(&format!("            item {{\n                Text({greet}, style = MaterialTheme.typography.headlineSmall)\n                Text(Formatters.date(System.currentTimeMillis()), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n            }}\n"));
+    if spec.entities.is_empty() {
+        o.push_str(&format!("            item {{\n                AppCard {{\n                    Text({}, style = MaterialTheme.typography.bodyLarge)\n                }}\n            }}\n", kt_string(if spec.description.is_empty() { &spec.name } else { &spec.description })));
+    }
+    for e in &spec.entities {
+        let r = repo_property(&e.name);
+        let noun = humanize(&e.name);
+        o.push_str("            item {\n                Row(horizontalArrangement = Arrangement.spacedBy(AppTokens.Spacing)) {\n");
+        o.push_str(&format!("                    StatCard(label = {}, value = {r}.size.toString(), modifier = Modifier.weight(1f), icon = Icons.Filled.List)\n", kt_string(&format!("{noun} total"))));
+        if let Some(b) = bool_field(e) {
+            o.push_str(&format!("                    StatCard(label = {}, value = {r}.count {{ it.{} }}.toString(), modifier = Modifier.weight(1f), icon = Icons.Filled.CheckCircle)\n", kt_string(&b.label), b.name));
+        } else {
+            o.push_str(&format!("                    StatCard(label = \"Today\", value = {r}.count {{ Formatters.isToday(it.createdAt) }}.toString(), modifier = Modifier.weight(1f), icon = Icons.Filled.DateRange)\n"));
+        }
+        o.push_str("                }\n            }\n");
+    }
+    if let Some(e) = spec.entities.first() {
+        let r = repo_property(&e.name);
+        o.push_str(&format!("            item {{\n                AppCard {{\n                    Text(\"Last 7 days\", style = MaterialTheme.typography.titleMedium)\n                    Spacer(Modifier.height(AppTokens.SpacingSmall))\n                    val days = Formatters.lastDays(7)\n                    SimpleBarChart(\n                        values = days.map {{ d -> {r}.count {{ Formatters.startOfDay(it.createdAt) == d }}.toFloat() }},\n                        labels = days.map {{ Formatters.shortDay(it) }},\n                    )\n                }}\n            }}\n"));
+        let open = spec.screen_for("detail", &e.name).or_else(|| spec.screen_for("form", &e.name)).map(|x| x.id.clone());
+        let title = &title_field(e).name;
+        o.push_str(&format!("            item {{ SectionHeader(\"Recent\") }}\n            val recent = {r}.sortedByDescending {{ it.createdAt }}.take(5)\n            if (recent.isEmpty()) {{\n                item {{ EmptyState(title = \"No entries yet\", message = \"Your latest items will show up here.\", icon = Icons.Filled.{}) }}\n            }}\n", s.icon));
+        let click = open.map(|id| format!("onClick = {{ nav.open(Routes.{id}, entry.id) }}")).unwrap_or_default();
+        o.push_str(&format!("            items(recent, key = {{ it.id }}) {{ entry ->\n                AppCard({click}) {{\n                    Text(entry.{title}.ifBlank {{ \"(untitled)\" }}, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)\n                    Text({}, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)\n                }}\n            }}\n", subtitle_expr(e, "entry")));
+    }
+    let actions: Vec<&Screen> = spec.screens.iter().filter(|x| x.id != s.id && matches!(x.kind.as_str(), "form")).take(3).collect();
+    if !actions.is_empty() {
+        o.push_str("            item { SectionHeader(\"Quick actions\") }\n            item {\n                Column(verticalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall)) {\n");
+        for a in actions {
+            o.push_str(&format!("                    AppButton(text = {}, onClick = {{ nav.open(Routes.{}) }}, icon = Icons.Filled.Add, modifier = Modifier.fillMaxWidth())\n", kt_string(&a.title.replace("Edit", "Add")), a.id));
+        }
+        o.push_str("                }\n            }\n");
+    }
+    o.push_str("        }\n    }\n}\n");
+    o
+}
+
+fn stats(spec: &AppSpec, s: &Screen) -> String {
+    let mut o = signature(s);
+    for e in &spec.entities {
+        let r = repo_property(&e.name);
+        o.push_str(&format!("    val {r} by AppData.{r}.items.collectAsState()\n"));
+    }
+    o.push_str(&format!("\n    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->\n", kt_string(&s.title), back_expr(s)));
+    o.push_str("        Column(\n            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.Spacing),\n            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),\n        ) {\n");
+    if spec.entities.is_empty() {
+        o.push_str("            EmptyState(title = \"No data\", message = \"Statistics appear when the app has data.\", icon = Icons.Filled.Info)\n");
+    }
+    for e in &spec.entities {
+        let r = repo_property(&e.name);
+        let noun = humanize(&e.name);
+        o.push_str(&format!("            SectionHeader({})\n", kt_string(&noun)));
+        o.push_str(&format!("            Row(horizontalArrangement = Arrangement.spacedBy(AppTokens.Spacing)) {{\n                StatCard(label = \"Total\", value = {r}.size.toString(), modifier = Modifier.weight(1f))\n                StatCard(label = \"This week\", value = {r}.count {{ it.createdAt >= Formatters.lastDays(7).first() }}.toString(), modifier = Modifier.weight(1f))\n            }}\n"));
+        if let Some(b) = bool_field(e) {
+            o.push_str(&format!("            AppCard {{\n                ProgressRow(label = {}, progress = if ({r}.isEmpty()) 0f else {r}.count {{ it.{} }}.toFloat() / {r}.size)\n            }}\n", kt_string(&b.label), b.name));
+        }
+        for f in e.fields.iter().filter(|f| matches!(f.ty.as_str(), "Int" | "Long" | "Double")).take(3) {
+            let sum = if f.ty == "Double" { format!("Formatters.number({r}.sumOf {{ it.{} }})", f.name) } else { format!("{r}.sumOf {{ it.{}.toLong() }}.toString()", f.name) };
+            let avg = format!("if ({r}.isEmpty()) \"—\" else Formatters.number({r}.map {{ it.{}.toDouble() }}.average())", f.name);
+            o.push_str(&format!("            Row(horizontalArrangement = Arrangement.spacedBy(AppTokens.Spacing)) {{\n                StatCard(label = {}, value = {sum}, modifier = Modifier.weight(1f))\n                StatCard(label = {}, value = {avg}, modifier = Modifier.weight(1f))\n            }}\n",
+                kt_string(&format!("{} (sum)", f.label)), kt_string(&format!("{} (avg)", f.label))));
+        }
+        o.push_str(&format!("            AppCard {{\n                Text(\"Added per day\", style = MaterialTheme.typography.titleMedium)\n                Spacer(Modifier.height(AppTokens.SpacingSmall))\n                val days = Formatters.lastDays(7)\n                SimpleBarChart(\n                    values = days.map {{ d -> {r}.count {{ Formatters.startOfDay(it.createdAt) == d }}.toFloat() }},\n                    labels = days.map {{ Formatters.shortDay(it) }},\n                )\n            }}\n"));
+    }
+    o.push_str("        }\n    }\n}\n");
+    o
+}
+
+fn settings(spec: &AppSpec, s: &Screen) -> String {
+    let mut o = signature(s);
+    o.push_str("    val themeMode by AppData.settings.themeMode.collectAsState()\n    val notifications by AppData.settings.notifications.collectAsState()\n    var confirmClear by remember { mutableStateOf<String?>(null) }\n");
+    if spec.has_auth() { o.push_str("    val user by AppData.auth.currentUser.collectAsState()\n"); }
+    o.push_str(&format!("\n    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->\n", kt_string(&s.title), back_expr(s)));
+    o.push_str("        Column(\n            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.Spacing),\n            verticalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall),\n        ) {\n");
+    if spec.has_auth() {
+        o.push_str("            SectionHeader(\"Account\")\n            AppCard {\n                Text(AppData.auth.displayName(user), style = MaterialTheme.typography.titleMedium)\n                Text(user ?: \"\", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n                Spacer(Modifier.height(AppTokens.SpacingSmall))\n                AppButton(text = \"Sign out\", icon = Icons.Filled.ExitToApp, onClick = {\n                    AppData.auth.logout()\n                    nav.replaceAll(Routes.Start)\n                })\n            }\n");
+    }
+    o.push_str("            SectionHeader(\"Appearance\")\n            AppCard {\n                listOf(\"system\" to \"Follow system\", \"light\" to \"Light\", \"dark\" to \"Dark\").forEach { (mode, label) ->\n                    Row(\n                        modifier = Modifier.fillMaxWidth().clickable { AppData.settings.setThemeMode(mode) }.padding(vertical = 4.dp),\n                        verticalAlignment = Alignment.CenterVertically,\n                    ) {\n                        RadioButton(selected = themeMode == mode, onClick = { AppData.settings.setThemeMode(mode) })\n                        Text(label, style = MaterialTheme.typography.bodyLarge)\n                    }\n                }\n            }\n");
+    o.push_str("            SectionHeader(\"Notifications\")\n            AppCard {\n                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {\n                    Text(\"Reminders\", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)\n                    Switch(checked = notifications, onCheckedChange = { AppData.settings.setNotifications(it) })\n                }\n            }\n");
+    if !spec.entities.is_empty() {
+        o.push_str("            SectionHeader(\"Data\")\n            AppCard {\n");
+        for e in &spec.entities {
+            o.push_str(&format!("                TextButton(onClick = {{ confirmClear = \"{}\" }}) {{ Text({}) }}\n", e.name, kt_string(&format!("Delete all {}", humanize(&repo_property(&e.name)).to_lowercase()))));
+        }
+        o.push_str("            }\n");
+    }
+    o.push_str(&format!("            SectionHeader(\"About\")\n            AppCard {{\n                Text({}, style = MaterialTheme.typography.titleMedium)\n                Text(\"Version 1.0 · Made with Local Android Studio\", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n            }}\n        }}\n    }}\n\n", kt_string(&spec.name)));
+    o.push_str("    confirmClear?.let { which ->\n        ConfirmDialog(\n            title = \"Delete all data?\",\n            text = \"All entries will be removed from this device.\",\n            onConfirm = {\n                when (which) {\n");
+    for e in &spec.entities {
+        o.push_str(&format!("                    \"{}\" -> AppData.{}.clear()\n", e.name, repo_property(&e.name)));
+    }
+    o.push_str("                }\n            },\n            onDismiss = { confirmClear = null },\n        )\n    }\n}\n");
+    o
+}
+
+fn login(spec: &AppSpec, s: &Screen) -> String {
+    let reg = spec.screens.iter().find(|x| x.kind == "register").map(|x| x.id.clone()).unwrap_or_else(|| s.id.clone());
+    let mut o = signature(s);
+    o.push_str(&format!(r#"    var email by remember {{ mutableStateOf("") }}
+    var password by remember {{ mutableStateOf("") }}
+    var error by remember {{ mutableStateOf<String?>(null) }}
+    LaunchedEffect(Unit) {{
+        if (AppData.auth.currentUser.value != null) nav.replaceAll(Routes.Home)
+    }}
+    AppScreen(title = {title}, nav = nav) {{ padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.SpacingLarge),
+            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),
+        ) {{
+            Text({app}, style = MaterialTheme.typography.headlineMedium)
+            Text("Sign in to continue", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(
+                value = email,
+                onValueChange = {{ email = it }},
+                label = {{ Text("E-mail") }},
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = {{ password = it }},
+                label = {{ Text("Password") }},
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            error?.let {{ Text(it, color = MaterialTheme.colorScheme.error) }}
+            AppButton(text = "Sign in", icon = Icons.Filled.Lock, modifier = Modifier.fillMaxWidth(), onClick = {{
+                error = AppData.auth.login(email, password)
+                if (error == null) nav.replaceAll(Routes.Home)
+            }})
+            TextButton(onClick = {{ nav.open(Routes.{reg}) }}, modifier = Modifier.fillMaxWidth()) {{
+                Text("No account yet? Create one")
+            }}
+        }}
+    }}
+}}
+"#, title = kt_string(&s.title), app = kt_string(&spec.name), reg = reg));
+    o
+}
+
+fn register(spec: &AppSpec, s: &Screen) -> String {
+    let mut o = signature(s);
+    let _ = spec;
+    o.push_str(&format!(r#"    var name by remember {{ mutableStateOf("") }}
+    var email by remember {{ mutableStateOf("") }}
+    var password by remember {{ mutableStateOf("") }}
+    var repeat by remember {{ mutableStateOf("") }}
+    var error by remember {{ mutableStateOf<String?>(null) }}
+    AppScreen(title = {title}, nav = nav, showBack = nav.canGoBack()) {{ padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.SpacingLarge),
+            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),
+        ) {{
+            Text("Your account is stored on this device only.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(value = name, onValueChange = {{ name = it }}, label = {{ Text("Name") }}, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = email,
+                onValueChange = {{ email = it }},
+                label = {{ Text("E-mail") }},
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = {{ password = it }},
+                label = {{ Text("Password (min. 6 characters)") }},
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = repeat,
+                onValueChange = {{ repeat = it }},
+                label = {{ Text("Repeat password") }},
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            error?.let {{ Text(it, color = MaterialTheme.colorScheme.error) }}
+            AppButton(text = "Create account", icon = Icons.Filled.Person, modifier = Modifier.fillMaxWidth(), onClick = {{
+                error = if (password != repeat) "The passwords are not the same" else AppData.auth.register(name, email, password)
+                if (error == null) nav.replaceAll(Routes.Home)
+            }})
+        }}
+    }}
+}}
+"#, title = kt_string(&s.title)));
+    o
+}
+
+fn custom(spec: &AppSpec, s: &Screen) -> String {
+    let mut o = signature(s);
+    let desc = if s.description.is_empty() { spec.description.clone() } else { s.description.clone() };
+    o.push_str(&format!("    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->\n", kt_string(&s.title), back_expr(s)));
+    o.push_str("        Column(\n            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.Spacing),\n            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),\n        ) {\n");
+    o.push_str(&format!("            AppCard {{\n                Icon(Icons.Filled.{}, contentDescription = null, tint = MaterialTheme.colorScheme.primary)\n                Spacer(Modifier.height(AppTokens.SpacingSmall))\n                Text({}, style = MaterialTheme.typography.titleLarge)\n                Text({}, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)\n            }}\n",
+        s.icon, kt_string(&s.title), kt_string(&desc)));
+    let others: Vec<&Screen> = spec.screens.iter().filter(|x| x.id != s.id && !matches!(x.kind.as_str(), "form" | "detail" | "login" | "register")).take(4).collect();
+    for x in others {
+        o.push_str(&format!("            AppButton(text = {}, onClick = {{ nav.open(Routes.{}) }}, icon = Icons.Filled.{}, modifier = Modifier.fillMaxWidth())\n", kt_string(&x.title), x.id, x.icon));
+    }
+    o.push_str("        }\n    }\n}\n");
+    o
+}
+
+/// True when the baseline of this screen kind fully implements it (custom screens need the AI).
+pub fn baseline_is_complete(kind: &str) -> bool {
+    !matches!(kind, "custom")
+}

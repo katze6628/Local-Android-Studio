@@ -1,0 +1,504 @@
+//! The autonomous generation engine.
+//!
+//!   prompt ─► analysis (AI) ─► specification (AI + normalize) ─► [user review]
+//!          ─► project scaffold (deterministic) ─► screens (AI, from baselines) ─► static checks/fixes
+//!          ─► Gradle build ─► error analysis ─► targeted AI fixes ─► rebuild (limited, no repeated fixes)
+//!          ─► APK validation (zip, aapt2, apksigner) ─► delivery to ~/AndroidProjects/Builds
+//!
+//! The final state is SUCCESS only when a valid, verified APK exists. Every fallback is reported.
+pub mod apk;
+pub mod deliver;
+pub mod device;
+pub mod edit;
+pub mod gradle;
+pub mod history;
+pub mod prompts;
+pub mod signing;
+
+use crate::ai::{extract_code, extract_json, Ai, Message};
+use crate::android::generic::{baseline_is_complete, baseline_screen};
+use crate::android::kotlin_check::check_screen;
+use crate::android::scaffold::{contract, screen_file, write_project};
+use crate::android::spec::{normalize, AppSpec, UserConfig};
+use crate::config::Settings;
+use crate::db::{BuildRow, Db, ProjectRow};
+use crate::error::{AppError, AppResult};
+use crate::paths;
+use crate::security::{inside, safe_name, safe_write};
+use serde::Serialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Event {
+    pub job: String,
+    /// stage | log | token | notice | done | error
+    pub kind: String,
+    pub stage: String,
+    /// running | ok | failed | skipped | warning
+    pub status: String,
+    pub message: String,
+    pub data: Value,
+}
+
+pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
+
+pub const STAGES: &[(&str, &str)] = &[
+    ("analysis", "Prompt analysis"),
+    ("specification", "Application specification"),
+    ("design", "Application design"),
+    ("project", "Project generation"),
+    ("implementation", "Implementation"),
+    ("validation", "Code validation"),
+    ("build", "Android compilation"),
+    ("fix", "Automatic error correction"),
+    ("apk", "APK validation"),
+    ("delivery", "Delivery"),
+];
+
+#[derive(Clone)]
+pub struct Engine {
+    pub settings: Settings,
+    pub db: Arc<Db>,
+    pub emit: Emit,
+    pub job: String,
+    pub cancel: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SpecProposal {
+    pub spec: AppSpec,
+    pub notes: Vec<String>,
+    pub questions: Vec<String>,
+    pub analysis: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScreenReport {
+    pub id: String,
+    pub title: String,
+    /// ai | baseline | baseline-fallback | designed | unchanged
+    pub source: String,
+    pub complete: bool,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BuildReport {
+    /// SUCCESS | FAILED | CANCELLED
+    pub status: String,
+    pub project_id: String,
+    pub project_dir: String,
+    pub build_id: String,
+    pub message: String,
+    pub attempts: u32,
+    pub delivery: Option<deliver::Delivery>,
+    pub validation: Option<apk::Validation>,
+    pub screens: Vec<ScreenReport>,
+    pub features: Vec<Value>,
+    pub tests: Vec<apk::Check>,
+    pub errors: Vec<gradle::BuildError>,
+    pub log_path: Option<String>,
+    pub notes: Vec<String>,
+}
+
+pub fn hash(s: &str) -> String {
+    hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+impl Engine {
+    pub fn ev(&self, kind: &str, stage: &str, status: &str, message: impl Into<String>, data: Value) {
+        (self.emit)(Event { job: self.job.clone(), kind: kind.into(), stage: stage.into(), status: status.into(), message: message.into(), data });
+    }
+    pub fn stage(&self, stage: &str, status: &str, message: impl Into<String>) {
+        self.ev("stage", stage, status, message, Value::Null);
+    }
+    pub fn log(&self, stage: &str, message: impl Into<String>) {
+        self.ev("log", stage, "running", message, Value::Null);
+    }
+    pub fn notice(&self, stage: &str, message: impl Into<String>) {
+        self.ev("notice", stage, "warning", message, Value::Null);
+    }
+    pub fn cancelled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
+    fn check_cancel(&self) -> AppResult<()> {
+        if self.cancelled() { Err(AppError::msg("Cancelled")) } else { Ok(()) }
+    }
+
+    pub fn ai(&self) -> AppResult<Ai> { Ai::from_settings(&self.settings, self.cancel.clone()) }
+
+    async fn ask(&self, ai: &Ai, stage: &str, msgs: Vec<Message>, json: bool) -> AppResult<String> {
+        let me = self.clone();
+        let st = stage.to_string();
+        let cb = move |t: &str| me.ev("token", &st, "running", t, Value::Null);
+        ai.chat(&msgs, json, Some(&cb)).await
+    }
+
+    /// JSON stage with one repair round when the model's answer is not valid JSON.
+    async fn ask_json(&self, ai: &Ai, stage: &str, msgs: Vec<Message>) -> AppResult<Value> {
+        let answer = self.ask(ai, stage, msgs.clone(), true).await?;
+        if let Some(v) = extract_json(&answer) { return Ok(v); }
+        self.log(stage, "The answer was not valid JSON; asking the model to repair it.");
+        let mut m = msgs;
+        m.push(Message::assistant(answer));
+        m.push(Message::user("That was not a single valid JSON object. Reply again with only the JSON object, no other text."));
+        let answer = self.ask(ai, stage, m, true).await?;
+        extract_json(&answer).ok_or_else(|| AppError::msg("The AI model did not produce valid JSON twice. Try again, or choose a larger model."))
+    }
+
+    // ------------------------------------------------------------------ stage 1 + 2
+
+    pub async fn propose_spec(&self, prompt: &str, cfg: &UserConfig) -> AppResult<SpecProposal> {
+        let ai = self.ai()?;
+        self.stage("analysis", "running", "Understanding the request");
+        let analysis = self.ask_json(&ai, "analysis", vec![Message::system(prompts::ANALYSIS_SYSTEM), Message::user(prompt)]).await?;
+        let questions: Vec<String> = analysis["questions"].as_array().map(|a| a.iter().filter_map(|q| q.as_str().map(String::from)).filter(|q| !q.trim().is_empty()).take(2).collect()).unwrap_or_default();
+        self.stage("analysis", "ok", format!("{} features, {} screens identified", analysis["features"].as_array().map(|a| a.len()).unwrap_or(0), analysis["screens"].as_array().map(|a| a.len()).unwrap_or(0)));
+        self.check_cancel()?;
+
+        self.stage("specification", "running", "Writing the application specification");
+        let choices = serde_json::to_string_pretty(&json!({
+            "name": cfg.name, "package": cfg.package, "description": cfg.description, "theme_mode": cfg.theme_mode,
+            "primary_color": cfg.primary_color, "secondary_color": cfg.secondary_color, "design_style": cfg.design_style,
+            "orientation": cfg.orientation, "min_sdk": cfg.min_sdk,
+        }))?;
+        let raw = self.ask_json(&ai, "specification", vec![
+            Message::system(prompts::spec_system()),
+            Message::user(prompts::spec_user(prompt, &analysis.to_string(), &choices)),
+        ]).await?;
+        let mut raw = raw;
+        if raw.get("name").and_then(|x| x.as_str()).unwrap_or("").is_empty() {
+            raw["name"] = analysis["app_name"].clone();
+        }
+        let (spec, notes) = normalize(&raw, cfg, prompt);
+        for n in &notes { self.notice("specification", n.clone()); }
+        self.stage("specification", "ok", format!("{}: {} screens, {} data entities", spec.name, spec.screens.len(), spec.entities.len()));
+        Ok(SpecProposal { spec, notes, questions, analysis })
+    }
+
+    // ------------------------------------------------------------------ project
+
+    /// Pick (or reuse) the folder of a project.
+    pub fn project_dir_for(&self, spec: &AppSpec, project_id: Option<&str>) -> AppResult<PathBuf> {
+        if let Some(id) = project_id {
+            if let Some(p) = self.db.project(id)? { return Ok(PathBuf::from(p.path)); }
+        }
+        std::fs::create_dir_all(&self.settings.projects_dir)?;
+        let base = safe_name(&spec.name);
+        for i in 0..1000 {
+            let name = if i == 0 { base.clone() } else { format!("{base}{}", i + 1) };
+            if name == "Builds" { continue; }
+            let d = self.settings.projects_dir.join(&name);
+            if !d.exists() { return Ok(d); }
+        }
+        Err(AppError::msg("Could not find a free project folder name"))
+    }
+
+    pub fn save_project_row(&self, id: &str, dir: &Path, spec: &AppSpec, prompt: &str, status: &str) -> AppResult<()> {
+        let now = chrono::Local::now().to_rfc3339();
+        let existing = self.db.project(id)?;
+        self.db.upsert_project(&ProjectRow {
+            id: id.into(), name: spec.name.clone(), package: spec.package.clone(), path: dir.to_string_lossy().into(),
+            description: spec.description.clone(),
+            prompt: existing.as_ref().map(|p| p.prompt.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| prompt.into()),
+            created: existing.as_ref().map(|p| p.created.clone()).unwrap_or_else(|| now.clone()), updated: now, status: status.into(),
+            last_apk: existing.and_then(|p| p.last_apk), icon_color: spec.primary_color.clone(),
+        })
+    }
+
+    /// Stages 3–10 for a reviewed spec. `use_ai = false` builds the deterministic app only (templates).
+    pub async fn generate(&self, spec: AppSpec, prompt: &str, project_id: Option<String>, use_ai: bool, build_type: &str) -> AppResult<BuildReport> {
+        let id = project_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let dir = self.project_dir_for(&spec, project_id.as_deref())?;
+        self.stage("design", "running", "Design system and UI architecture");
+        self.log("design", format!("Style: {} · radius {}dp · spacing {}dp · cards {} · buttons {} · navigation {}",
+            spec.design.style, spec.design.corner_radius, spec.design.spacing, spec.design.card_style, spec.design.button_style, spec.design.navigation));
+        self.log("design", format!("Colors: primary {} secondary {} · theme {} · launcher glyph '{}'", spec.primary_color, spec.secondary_color, spec.theme_mode, spec.icon_glyph));
+        self.stage("design", "ok", format!("{} screens, {} in navigation", spec.screens.len(), spec.bottom_nav().len()));
+
+        self.stage("project", "running", format!("Creating the Android project in {}", dir.display()));
+        let written = write_project(&dir, &spec, &self.settings.sdk_dir, &paths::wrapper_template_dir(), true)?;
+        self.save_project_row(&id, &dir, &spec, prompt, "generating")?;
+        if let Err(e) = history::commit(&dir, &self.settings, "Project generated from specification").await {
+            self.notice("project", format!("Version history unavailable: {e}"));
+        }
+        self.stage("project", "ok", format!("{} files written (Gradle {}, AGP {}, Kotlin {}, compileSdk {})", written.len(),
+            crate::android::versions::GRADLE, crate::android::versions::AGP, crate::android::versions::KOTLIN, crate::android::versions::COMPILE_SDK));
+        self.check_cancel()?;
+
+        let mut reports: Vec<ScreenReport> = vec![];
+        let mut fallbacks: HashMap<String, String> = HashMap::new();
+        if use_ai {
+            let ai = self.ai()?;
+            self.stage("implementation", "running", format!("Writing {} screens with {}", spec.screens.len(), ai.model));
+            for (i, s) in spec.screens.iter().enumerate() {
+                self.check_cancel()?;
+                let rel = screen_file(&spec, &s.id);
+                let baseline = baseline_screen(&spec, s);
+                fallbacks.insert(rel.clone(), baseline.clone());
+                if s.kind == "designed" {
+                    reports.push(ScreenReport { id: s.id.clone(), title: s.title.clone(), source: "designed".into(), complete: true, notes: vec![] });
+                    continue;
+                }
+                self.log("implementation", format!("[{}/{}] {}Screen ({})", i + 1, spec.screens.len(), s.id, s.kind));
+                let r = self.implement_screen(&ai, &spec, &s.id, &baseline).await;
+                match r {
+                    Ok((code, notes, incomplete)) => {
+                        safe_write(&inside(&dir, &rel)?, code.as_bytes())?;
+                        reports.push(ScreenReport { id: s.id.clone(), title: s.title.clone(), source: "ai".into(), complete: incomplete.is_empty(), notes: [notes, incomplete].concat() });
+                    }
+                    Err(e) => {
+                        if self.cancelled() { return Err(e); }
+                        self.notice("implementation", format!("{}Screen: {e}. Using the standard implementation.", s.id));
+                        reports.push(ScreenReport { id: s.id.clone(), title: s.title.clone(), source: "baseline-fallback".into(),
+                            complete: baseline_is_complete(&s.kind), notes: vec![format!("AI implementation failed: {e}")] });
+                    }
+                }
+            }
+            self.stage("implementation", "ok", format!("{} of {} screens written by the AI", reports.iter().filter(|r| r.source == "ai").count(), spec.screens.len()));
+            let _ = history::commit(&dir, &self.settings, "AI implementation of the screens").await;
+        } else {
+            self.stage("implementation", "skipped", "Template: standard screens, no AI needed");
+            for s in &spec.screens {
+                reports.push(ScreenReport { id: s.id.clone(), title: s.title.clone(), source: "baseline".into(), complete: baseline_is_complete(&s.kind), notes: vec![] });
+            }
+        }
+        self.build_and_deliver(&id, &dir, &spec, build_type, use_ai, fallbacks, reports, vec![]).await
+    }
+
+    /// Ask the AI for one screen; static check; one AI repair round for static problems.
+    pub async fn implement_screen(&self, ai: &Ai, spec: &AppSpec, screen_id: &str, baseline: &str) -> AppResult<(String, Vec<String>, Vec<String>)> {
+        let screen = spec.screen(screen_id).unwrap();
+        let c = contract(spec);
+        let msgs = vec![Message::system(prompts::SCREEN_SYSTEM), Message::user(prompts::screen_user(spec, screen_id, &c, baseline))];
+        let answer = self.ask(ai, "implementation", msgs.clone(), false).await?;
+        let mut r = check_screen(spec, screen, &extract_code(&answer, "kotlin"));
+        for f in &r.fixes { self.log("validation", format!("{screen_id}Screen: {f}")); }
+        if !r.problems.is_empty() {
+            self.log("validation", format!("{screen_id}Screen: {}", r.problems.join(" ")));
+            let mut m = msgs;
+            m.push(Message::assistant(answer));
+            m.push(Message::user(format!("The file has these problems:\n- {}\nReturn the complete corrected file body (no package, no imports).", r.problems.join("\n- "))));
+            let answer = self.ask(ai, "validation", m, false).await?;
+            r = check_screen(spec, screen, &extract_code(&answer, "kotlin"));
+            if !r.problems.is_empty() {
+                return Err(AppError::msg(format!("static problems remain ({})", r.problems.join(" "))));
+            }
+        }
+        Ok((r.code, r.fixes, r.incomplete))
+    }
+
+    // ------------------------------------------------------------------ build loop
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn build_and_deliver(&self, project_id: &str, dir: &Path, spec: &AppSpec, build_type: &str, use_ai: bool,
+                                   mut fallbacks: HashMap<String, String>, mut reports: Vec<ScreenReport>, mut notes: Vec<String>) -> AppResult<BuildReport> {
+        let s = &self.settings;
+        let build_id = uuid::Uuid::new_v4().to_string();
+        let started = chrono::Local::now();
+        let t0 = std::time::Instant::now();
+        let mut full_log = String::new();
+        let mut attempts = 0u32;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut per_file_attempts: HashMap<String, u32> = HashMap::new();
+        let (env, secrets) = signing::env_for(project_id, build_type)?;
+        if build_type != "debug" && env.is_empty() {
+            let n = "No release keystore is configured for this project: the release output will be unsigned and cannot be installed. Configure signing in the project's Build settings.".to_string();
+            self.notice("build", n.clone());
+            notes.push(n);
+        }
+        let logs_dir = dir.join(".las/logs");
+        std::fs::create_dir_all(&logs_dir)?;
+        let log_path = logs_dir.join(format!("build-{}.log", started.format("%Y%m%d-%H%M%S")));
+
+        let ai = if use_ai && s.auto_fix { self.ai().ok() } else { None };
+        let limit = s.retry_limit.clamp(0, 10);
+        let outcome = loop {
+            self.check_cancel()?;
+            attempts += 1;
+            self.stage("build", "running", format!("./gradlew {} (attempt {attempts})", gradle::task_for(build_type)));
+            let me = self.clone();
+            let on_line = move |l: &str| me.log("build", l.to_string());
+            let (outcome, out) = gradle::build(dir, s, build_type, env.clone(), secrets.clone(), self.cancel.clone(), &on_line).await?;
+            full_log.push_str(&format!("\n===== Build attempt {attempts} =====\n{out}"));
+            let _ = safe_write(&log_path, full_log.as_bytes());
+            if outcome.success {
+                self.stage("build", "ok", format!("BUILD SUCCESSFUL in {:.0} s", outcome.duration_ms as f64 / 1000.0));
+                break outcome;
+            }
+            if outcome.cancelled { return Err(AppError::msg("Cancelled")); }
+            self.stage("build", "failed", outcome.summary.clone());
+            let can_fix = ai.is_some() && outcome.category == Some(gradle::Category::Code) && attempts <= limit;
+            if !can_fix {
+                if outcome.category == Some(gradle::Category::Code) && attempts > limit {
+                    notes.push(format!("Stopped after {attempts} build attempts (retry limit {limit})."));
+                }
+                break outcome;
+            }
+            // targeted fixes per file
+            self.stage("fix", "running", format!("{} errors in {} files", outcome.errors.len(), outcome.errors_by_file().len()));
+            let c = contract(spec);
+            let mut changed_any = false;
+            for (file, errs) in outcome.errors_by_file() {
+                self.check_cancel()?;
+                let Ok(path) = inside(dir, &file) else { continue };
+                let is_screen = file.contains("/ui/screens/") && file.ends_with("Screen.kt");
+                let screen_id = file.rsplit('/').next().unwrap_or("").trim_end_matches("Screen.kt").to_string();
+                let n = per_file_attempts.entry(file.clone()).or_insert(0);
+                *n += 1;
+                let current = std::fs::read_to_string(&path).unwrap_or_default();
+                if !is_screen || spec.screen(&screen_id).is_none() {
+                    self.notice("fix", format!("Error in generated file {file}: {}", errs[0].message));
+                    continue;
+                }
+                let give_up = *n > 3;
+                let mut fixed: Option<String> = None;
+                if !give_up {
+                    let err_text: String = errs.iter().take(25).map(|e| format!("line {}: {}\n", e.line.unwrap_or(0), e.message)).collect();
+                    self.log("fix", format!("Asking the AI to fix {} error(s) in {screen_id}Screen", errs.len()));
+                    let msgs = vec![Message::system(prompts::FIX_SYSTEM), Message::user(prompts::fix_user(&file, &err_text, &current, &c))];
+                    match self.ask(ai.as_ref().unwrap(), "fix", msgs, false).await {
+                        Ok(answer) => {
+                            let r = check_screen(spec, spec.screen(&screen_id).unwrap(), &extract_code(&answer, "kotlin"));
+                            let h = hash(&r.code);
+                            if r.code == current || seen.contains(&h) {
+                                self.log("fix", format!("{screen_id}Screen: the AI proposed a correction that was already tried; not applying it again."));
+                            } else if !r.problems.is_empty() {
+                                self.log("fix", format!("{screen_id}Screen: correction rejected ({})", r.problems.join(" ")));
+                            } else {
+                                seen.insert(h);
+                                fixed = Some(r.code);
+                            }
+                        }
+                        Err(e) => { if self.cancelled() { return Err(e); } self.notice("fix", format!("AI error: {e}")); }
+                    }
+                }
+                seen.insert(hash(&current));
+                match fixed {
+                    Some(code) => { safe_write(&path, code.as_bytes())?; changed_any = true; }
+                    None => {
+                        if let Some(fb) = fallbacks.remove(&file) {
+                            if fb != current {
+                                safe_write(&path, fb.as_bytes())?;
+                                changed_any = true;
+                                let msg = format!("{screen_id}Screen: the AI version did not compile; restored the previous working version.");
+                                self.notice("fix", msg.clone());
+                                notes.push(msg);
+                                if let Some(r) = reports.iter_mut().find(|r| r.id == screen_id) {
+                                    r.source = "baseline-fallback".into();
+                                    r.complete = baseline_is_complete(&spec.screen(&screen_id).unwrap().kind);
+                                    r.notes.push("AI version did not compile; standard/previous version used".into());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !changed_any {
+                self.stage("fix", "failed", "No new correction could be applied");
+                notes.push("Automatic correction could not make further progress.".into());
+                break outcome;
+            }
+            self.stage("fix", "ok", "Corrections applied; rebuilding");
+            let _ = history::commit(dir, s, &format!("Automatic build fix (attempt {attempts})")).await;
+        };
+
+        let duration = t0.elapsed().as_millis();
+        let mut report = BuildReport {
+            status: "FAILED".into(), project_id: project_id.into(), project_dir: dir.to_string_lossy().into(), build_id: build_id.clone(),
+            message: outcome.summary.clone(), attempts, delivery: None, validation: None, screens: reports.clone(),
+            features: feature_report(spec, &reports), tests: vec![], errors: outcome.errors.clone(),
+            log_path: Some(log_path.to_string_lossy().into()), notes: notes.clone(),
+        };
+        let mut row = BuildRow {
+            id: build_id, project_id: project_id.into(), project_name: spec.name.clone(), started: started.to_rfc3339(),
+            finished: Some(chrono::Local::now().to_rfc3339()), duration_ms: duration as i64, build_type: build_type.into(), status: "FAILED".into(),
+            apk_path: None, apk_size: 0, log_path: report.log_path.clone(), validation: json!({}), attempts: attempts as i64, message: outcome.summary.clone(),
+        };
+
+        if !outcome.success {
+            // keep the failure log next to the builds too
+            let out = s.builds_dir.join(safe_name(&spec.name));
+            if std::fs::create_dir_all(&out).is_ok() {
+                let p = out.join("build-failed.log");
+                if safe_write(&p, full_log.as_bytes()).is_ok() { report.log_path = Some(p.to_string_lossy().into()); row.log_path = report.log_path.clone(); }
+            }
+            self.db.insert_build(&row)?;
+            self.db.set_project_status(project_id, "FAILED", None)?;
+            self.ev("done", "build", "failed", outcome.summary.clone(), serde_json::to_value(&report)?);
+            return Ok(report);
+        }
+        let built = outcome.apk.clone().unwrap();
+
+        // Optional verification tasks
+        if s.run_unit_tests {
+            self.log("apk", "Running unit tests (testDebugUnitTest)");
+            let (ok, _) = gradle::run_task(dir, s, "testDebugUnitTest", self.cancel.clone()).await?;
+            report.tests.push(apk::Check { name: "Unit tests".into(), status: if ok { "passed" } else { "failed" }.into(), detail: "testDebugUnitTest".into() });
+        } else {
+            report.tests.push(apk::Check { name: "Unit tests".into(), status: "skipped".into(), detail: "Not enabled (Settings > Build)".into() });
+        }
+        if s.run_lint {
+            self.log("apk", "Running Android lint (lintDebug)");
+            let (ok, _) = gradle::run_task(dir, s, "lintDebug", self.cancel.clone()).await?;
+            report.tests.push(apk::Check { name: "Android lint".into(), status: if ok { "passed" } else { "failed" }.into(), detail: "lintDebug".into() });
+        } else {
+            report.tests.push(apk::Check { name: "Android lint".into(), status: "skipped".into(), detail: "Not enabled (Settings > Build)".into() });
+        }
+        report.tests.push(apk::Check { name: "Emulator launch test".into(), status: "skipped".into(), detail: "Not run automatically; use 'Test on device/emulator' on the result screen".into() });
+        report.tests.push(apk::Check { name: "Manual device testing".into(), status: "skipped".into(), detail: "Not performed".into() });
+
+        self.stage("apk", "running", "Validating the APK with Android build tools");
+        let v = apk::validate(&built, &spec.package, s).await;
+        for c in &v.checks { self.log("apk", format!("[{}] {} {}", c.status, c.name, c.detail)); }
+        report.validation = Some(v.clone());
+        row.validation = serde_json::to_value(&v)?;
+        if !v.valid {
+            let failed: Vec<String> = v.checks.iter().filter(|c| c.status != "passed").map(|c| format!("{}: {}", c.name, c.detail)).collect();
+            report.message = format!("The build produced a file, but it could not be verified as a valid APK:\n{}", failed.join("\n"));
+            self.stage("apk", "failed", report.message.clone());
+            row.message = report.message.clone();
+            self.db.insert_build(&row)?;
+            self.db.set_project_status(project_id, "FAILED", None)?;
+            self.ev("done", "apk", "failed", report.message.clone(), serde_json::to_value(&report)?);
+            return Ok(report);
+        }
+        self.stage("apk", "ok", format!("{} · {} · {}", v.info.package, v.info.version_name, if v.info.debug_signed { "debug-signed" } else { "release-signed" }));
+
+        self.stage("delivery", "running", "Copying the APK to the builds folder");
+        let d = deliver::deliver(&s.builds_dir, dir, spec, &built, build_type, &v, &full_log, duration, attempts, true, &notes)?;
+        row.status = "SUCCESS".into();
+        row.apk_path = Some(d.apk_path.clone());
+        row.apk_size = d.apk_size as i64;
+        row.log_path = Some(d.build_log.clone());
+        row.message = "Valid APK produced and verified".into();
+        self.db.insert_build(&row)?;
+        self.db.set_project_status(project_id, "SUCCESS", Some(&d.apk_path))?;
+        report.status = "SUCCESS".into();
+        report.message = format!("{} is ready: {}", d.app_name, d.apk_file);
+        report.log_path = Some(d.build_log.clone());
+        report.delivery = Some(d);
+        let _ = history::commit(dir, s, &format!("Successful {build_type} build")).await;
+        self.stage("delivery", "ok", report.message.clone());
+        self.ev("done", "delivery", "ok", report.message.clone(), serde_json::to_value(&report)?);
+        Ok(report)
+    }
+}
+
+fn feature_report(spec: &AppSpec, screens: &[ScreenReport]) -> Vec<Value> {
+    spec.features.iter().map(|f| {
+        let related: Vec<&ScreenReport> = screens.iter().filter(|s| f.screens.contains(&s.id)).collect();
+        let complete = !related.is_empty() && related.iter().all(|s| s.complete) || related.is_empty() && screens.iter().all(|s| s.complete);
+        json!({
+            "name": f.name, "description": f.description, "screens": f.screens,
+            "status": if complete { "implemented" } else { "incomplete" },
+            "detail": related.iter().filter(|s| !s.complete).map(|s| format!("{}: {}", s.title, s.notes.join("; "))).collect::<Vec<_>>(),
+        })
+    }).chain(spec.external_integrations.iter().map(|i| json!({
+        "name": i, "description": "External online service", "screens": [], "status": "not implemented",
+        "detail": ["Generated apps work offline and store data locally; connecting to this online service was not implemented."],
+    }))).collect()
+}

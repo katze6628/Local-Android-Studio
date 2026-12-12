@@ -1,0 +1,1382 @@
+//! Deterministic project generator.
+//!
+//! Everything that must be exactly right for a build to succeed (Gradle files, wrapper, manifest, resources,
+//! theme, navigation, data layer, shared components) is generated here from the spec, not by the AI.
+//! The AI writes the screens (ui/screens/*Screen.kt) on top of this, against a fixed, documented API
+//! (see `contract`). This is what makes local models reliable enough to end in a real APK.
+use crate::android::colors::schemes;
+use crate::android::icons::glyph_path;
+use crate::android::spec::{humanize, lower_camel, repo_property, AppSpec, Entity, Field};
+use crate::android::{generic, versions as v};
+use crate::error::{AppError, AppResult};
+use crate::security::safe_write;
+use std::path::{Path, PathBuf};
+
+pub fn fill(t: &str, vars: &[(&str, &str)]) -> String {
+    let mut out = t.to_string();
+    for (k, val) in vars {
+        out = out.replace(&format!("{{{{{k}}}}}"), val);
+    }
+    out
+}
+
+pub fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "\\\"").replace('\'', "\\'")
+}
+
+pub fn kt_string(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '$' => o.push_str("\\$"),
+            '\n' => o.push_str("\\n"),
+            c if (c as u32) < 32 => {}
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// Kotlin source root of the app module.
+pub fn src_root(spec: &AppSpec) -> String {
+    format!("app/src/main/java/{}", spec.package_path())
+}
+
+pub fn screen_file(spec: &AppSpec, id: &str) -> String {
+    format!("{}/ui/screens/{id}Screen.kt", src_root(spec))
+}
+
+/// Files that are regenerated from the spec on every change (never edited by the AI unless asked).
+pub struct Generated {
+    pub files: Vec<(String, String)>,
+}
+
+pub fn generate(spec: &AppSpec) -> Generated {
+    let pkg = spec.package.as_str();
+    let root = src_root(spec);
+    let mut f: Vec<(String, String)> = vec![];
+
+    f.push(("settings.gradle.kts".into(), fill(SETTINGS_GRADLE, &[("NAME", &spec.name.replace('"', ""))])));
+    f.push(("build.gradle.kts".into(), fill(ROOT_GRADLE, &[("AGP", v::AGP), ("KOTLIN", v::KOTLIN)])));
+    f.push(("gradle.properties".into(), GRADLE_PROPERTIES.into()));
+    f.push(("app/build.gradle.kts".into(), app_gradle(spec)));
+    f.push(("app/proguard-rules.pro".into(), "# Rules for release builds (minification is off by default).\n".into()));
+    f.push((".gitignore".into(), "/build\n/app/build\n/.gradle\n/local.properties\n/.idea\n*.iml\n/captures\n.externalNativeBuild\n.cxx\n".into()));
+    f.push(("app/src/main/AndroidManifest.xml".into(), manifest(spec)));
+    f.push(("app/src/main/res/values/strings.xml".into(),
+        format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">{}</string>\n</resources>\n", xml_escape(&spec.name))));
+    let (light, dark) = schemes(&spec.primary_color, &spec.secondary_color, &spec.design.style);
+    let bg_light = light.entries.iter().find(|e| e.0 == "background").unwrap().1.hex();
+    let bg_dark = dark.entries.iter().find(|e| e.0 == "background").unwrap().1.hex();
+    f.push(("app/src/main/res/values/colors.xml".into(), format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <color name=\"ic_launcher_background\">{}</color>\n    <color name=\"window_background\">{}</color>\n</resources>\n",
+        spec.primary_color, bg_light)));
+    f.push(("app/src/main/res/values-night/colors.xml".into(), format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <color name=\"window_background\">{bg_dark}</color>\n</resources>\n")));
+    f.push(("app/src/main/res/values/themes.xml".into(), THEMES_XML.into()));
+    f.push(("app/src/main/res/values-night/themes.xml".into(), THEMES_XML.into()));
+    let glyph = glyph_path(&spec.icon_glyph);
+    let fg = crate::android::colors::Rgb::parse(&spec.primary_color).on().hex();
+    f.push(("app/src/main/res/drawable/ic_launcher_foreground.xml".into(), fill(ICON_FOREGROUND, &[("PATH", glyph), ("FG", &fg)])));
+    // Android 7.x: a vector drawable; Android 8+: an adaptive icon with the same glyph.
+    f.push(("app/src/main/res/drawable/ic_launcher.xml".into(), fill(ICON_LEGACY, &[("PATH", glyph), ("FG", &fg), ("BG", &spec.primary_color)])));
+    f.push(("app/src/main/res/drawable-anydpi-v26/ic_launcher.xml".into(), ICON_ADAPTIVE.into()));
+
+    // Kotlin
+    f.push((format!("{root}/MainActivity.kt"), fill(MAIN_ACTIVITY, &[("PKG", pkg)])));
+    f.push((format!("{root}/data/AppData.kt"), app_data(spec)));
+    f.push((format!("{root}/data/AppSettings.kt"), fill(APP_SETTINGS, &[("PKG", pkg), ("THEME", &spec.theme_mode)])));
+    if spec.has_auth() {
+        f.push((format!("{root}/data/AuthStore.kt"), fill(AUTH_STORE, &[("PKG", pkg)])));
+    }
+    for e in &spec.entities {
+        f.push((format!("{root}/data/model/{}.kt", e.name), model(spec, e)));
+        f.push((format!("{root}/data/{}Repository.kt", e.name), repository(spec, e)));
+    }
+    f.push((format!("{root}/navigation/Navigation.kt"), navigation(spec)));
+    f.push((format!("{root}/ui/theme/Color.kt"), color_kt(spec)));
+    f.push((format!("{root}/ui/theme/Tokens.kt"), tokens_kt(spec)));
+    f.push((format!("{root}/ui/theme/Type.kt"), type_kt(spec)));
+    f.push((format!("{root}/ui/theme/Theme.kt"), fill(THEME_KT, &[("PKG", pkg), ("DYNAMIC", if spec.design.dynamic_color { "true" } else { "false" })])));
+    f.push((format!("{root}/ui/components/Components.kt"), fill(COMPONENTS_KT, &[("PKG", pkg)])));
+    f.push((format!("{root}/util/Formatters.kt"), fill(FORMATTERS_KT, &[("PKG", pkg)])));
+    f.push((format!("app/src/test/java/{}/FormattersTest.kt", spec.package_path()), fill(FORMATTERS_TEST, &[("PKG", pkg)])));
+    f.push((".las/spec.json".into(), serde_json::to_string_pretty(spec).unwrap()));
+    f.push(("README.md".into(), project_readme(spec)));
+    Generated { files: f }
+}
+
+/// Write the generated files into `dir`. Screen files are only written when missing (baseline), unless
+/// `reset_screens` is true. Copies the Gradle wrapper and writes local.properties.
+pub fn write_project(dir: &Path, spec: &AppSpec, sdk_dir: &Path, wrapper_template: &Path, reset_screens: bool) -> AppResult<Vec<String>> {
+    std::fs::create_dir_all(dir)?;
+    let mut written = vec![];
+    for (rel, content) in generate(spec).files {
+        let p = dir.join(&rel);
+        safe_write(&p, content.as_bytes())?;
+        written.push(rel);
+    }
+    for s in &spec.screens {
+        let rel = screen_file(spec, &s.id);
+        let p = dir.join(&rel);
+        if reset_screens || !p.exists() {
+            safe_write(&p, generic::baseline_screen(spec, s).as_bytes())?;
+            written.push(rel);
+        }
+    }
+    // Remove screen files that are no longer in the spec.
+    let screens_dir = dir.join(src_root(spec)).join("ui/screens");
+    if let Ok(rd) = std::fs::read_dir(&screens_dir) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if let Some(id) = n.strip_suffix("Screen.kt") {
+                if spec.screen(id).is_none() {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+    if let Some(png) = &spec.custom_icon_png {
+        let png_dst = dir.join("app/src/main/res/drawable/ic_launcher_custom.png");
+        let xml_dst = dir.join("app/src/main/res/drawable/ic_launcher_custom.xml");
+        let data = std::fs::read(PathBuf::from(png)).unwrap_or_default();
+        if data.len() > 8 && &data[..8] == b"\x89PNG\r\n\x1a\n" && data.len() < 5_000_000 {
+            safe_write(&png_dst, &data)?;
+            let _ = std::fs::remove_file(&xml_dst);
+        } else if !png_dst.is_file() {
+            // The chosen picture is gone or not a PNG: keep the build working with the generated icon.
+            let legacy = std::fs::read(dir.join("app/src/main/res/drawable/ic_launcher.xml"))?;
+            safe_write(&xml_dst, &legacy)?;
+        }
+    }
+    safe_write(&dir.join("local.properties"), format!("sdk.dir={}\n", sdk_dir.display()).as_bytes())?;
+    copy_wrapper(dir, wrapper_template)?;
+    Ok(written)
+}
+
+pub fn copy_wrapper(dir: &Path, tpl: &Path) -> AppResult<()> {
+    let files = ["gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties"];
+    if !tpl.join("gradlew").is_file() {
+        return Err(AppError::msg(format!(
+            "The Gradle wrapper template is missing ({}). Run ./install.sh or ./setup-check.sh --repair.", tpl.display())));
+    }
+    for f in files {
+        let src = tpl.join(f);
+        if !src.is_file() { continue; }
+        let dst = dir.join(f);
+        if let Some(p) = dst.parent() { std::fs::create_dir_all(p)?; }
+        std::fs::copy(&src, &dst)?;
+    }
+    // Pin the Gradle version for reproducible builds.
+    let props = dir.join("gradle/wrapper/gradle-wrapper.properties");
+    let text = format!(
+        "distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-{}-bin.zip\nnetworkTimeout=10000\nvalidateDistributionUrl=true\nzipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\n",
+        v::GRADLE);
+    safe_write(&props, text.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("gradlew"), std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ Gradle
+
+const SETTINGS_GRADLE: &str = r#"pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "{{NAME}}"
+include(":app")
+"#;
+
+const ROOT_GRADLE: &str = r#"// Generated by Local Android Studio. Versions are pinned for reproducible builds.
+plugins {
+    id("com.android.application") version "{{AGP}}" apply false
+    id("org.jetbrains.kotlin.android") version "{{KOTLIN}}" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "{{KOTLIN}}" apply false
+}
+"#;
+
+const GRADLE_PROPERTIES: &str = "org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\norg.gradle.caching=true\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\nkotlin.code.style=official\n";
+
+fn app_gradle(spec: &AppSpec) -> String {
+    format!(r#"import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {{
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}}
+
+android {{
+    namespace = "{pkg}"
+    compileSdk = {compile}
+
+    defaultConfig {{
+        applicationId = "{pkg}"
+        minSdk = {min}
+        targetSdk = {target}
+        versionCode = 1
+        versionName = "1.0"
+    }}
+
+    // Release signing is configured by Local Android Studio through environment variables, so that no
+    // password is ever written into the project.
+    signingConfigs {{
+        create("release") {{
+            val ks = System.getenv("LAS_KEYSTORE")
+            if (ks != null) {{
+                storeFile = file(ks)
+                storePassword = System.getenv("LAS_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("LAS_KEY_ALIAS")
+                keyPassword = System.getenv("LAS_KEY_PASSWORD")
+            }}
+        }}
+    }}
+
+    buildTypes {{
+        release {{
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (System.getenv("LAS_KEYSTORE") != null) {{
+                signingConfig = signingConfigs.getByName("release")
+            }}
+        }}
+    }}
+    compileOptions {{
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }}
+    buildFeatures {{
+        compose = true
+    }}
+    testOptions {{
+        unitTests.isReturnDefaultValues = true
+    }}
+    packaging {{
+        resources {{
+            excludes += "/META-INF/{{AL2.0,LGPL2.1}}"
+        }}
+    }}
+}}
+
+kotlin {{
+    compilerOptions {{
+        jvmTarget.set(JvmTarget.JVM_{jvm})
+    }}
+}}
+
+dependencies {{
+    val composeBom = platform("androidx.compose:compose-bom:{bom}")
+    implementation(composeBom)
+    implementation("androidx.core:core-ktx:{core}")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:{lifecycle}")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:{lifecycle}")
+    implementation("androidx.activity:activity-compose:{activity}")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.navigation:navigation-compose:{nav}")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:{junit}")
+}}
+"#, pkg = spec.package, compile = v::COMPILE_SDK, min = spec.min_sdk, target = spec.target_sdk, jvm = v::JVM_TARGET,
+        bom = v::COMPOSE_BOM, core = v::CORE_KTX, lifecycle = v::LIFECYCLE, activity = v::ACTIVITY_COMPOSE,
+        nav = v::NAVIGATION_COMPOSE, junit = v::JUNIT)
+}
+
+fn manifest(spec: &AppSpec) -> String {
+    let perms: String = spec.permissions.iter().map(|p| format!("    <uses-permission android:name=\"{p}\" />\n")).collect();
+    let orient = match spec.orientation.as_str() {
+        "portrait" => "\n            android:screenOrientation=\"portrait\"",
+        "landscape" => "\n            android:screenOrientation=\"landscape\"",
+        _ => "",
+    };
+    let icon = if spec.custom_icon_png.is_some() { "@drawable/ic_launcher_custom" } else { "@drawable/ic_launcher" };
+    let round = icon;
+    format!(r#"<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+{perms}
+    <application
+        android:allowBackup="true"
+        android:icon="{icon}"
+        android:roundIcon="{round}"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.App">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"{orient}
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+"#)
+}
+
+const THEMES_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window theme; the real UI theme is Jetpack Compose (ui/theme/Theme.kt). -->
+    <style name="Theme.App" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
+</resources>
+"#;
+
+const ICON_FOREGROUND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="2.0" android:scaleY="2.0" android:translateX="30" android:translateY="30">
+        <path android:fillColor="{{FG}}" android:pathData="{{PATH}}" />
+    </group>
+</vector>
+"#;
+
+/// Before Android 8 there are no adaptive icons: a rounded square with the glyph.
+const ICON_LEGACY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path android:fillColor="{{BG}}" android:pathData="M10,2h28a8,8 0,0 1,8 8v28a8,8 0,0 1,-8 8h-28a8,8 0,0 1,-8 -8v-28a8,8 0,0 1,8 -8z" />
+    <group android:scaleX="1.25" android:scaleY="1.25" android:translateX="9" android:translateY="9">
+        <path android:fillColor="{{FG}}" android:pathData="{{PATH}}" />
+    </group>
+</vector>
+"#;
+
+const ICON_ADAPTIVE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+"#;
+
+// ------------------------------------------------------------------ Kotlin
+
+const MAIN_ACTIVITY: &str = r#"package {{PKG}}
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import {{PKG}}.data.AppData
+import {{PKG}}.navigation.AppRoot
+import {{PKG}}.ui.theme.AppTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        AppData.init(applicationContext)
+        enableEdgeToEdge()
+        setContent {
+            AppTheme {
+                AppRoot()
+            }
+        }
+    }
+}
+"#;
+
+fn app_data(spec: &AppSpec) -> String {
+    let mut repos = String::new();
+    for e in &spec.entities {
+        repos.push_str(&format!("    /** All {} items, saved on the device. */\n    val {}: {}Repository by lazy {{ {}Repository(context) }}\n",
+            humanize(&e.name).to_lowercase(), repo_property(&e.name), e.name, e.name));
+    }
+    let auth = if spec.has_auth() { "    /** Local accounts (stored on this device only). */\n    val auth: AuthStore by lazy { AuthStore(context) }\n" } else { "" };
+    format!(r#"package {pkg}.data
+
+import android.content.Context
+
+/**
+ * Entry point to all app data. Everything is stored locally on the device, so it is still there after
+ * the app is restarted. Call AppData.init(context) once (MainActivity does this).
+ */
+object AppData {{
+    private lateinit var appContext: Context
+    val context: Context get() = appContext
+
+    fun init(context: Context) {{
+        if (!::appContext.isInitialized) appContext = context.applicationContext
+    }}
+
+    val settings: AppSettings by lazy {{ AppSettings(context) }}
+{auth}{repos}}}
+"#, pkg = spec.package)
+}
+
+const APP_SETTINGS: &str = r#"package {{PKG}}.data
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** User preferences, persisted with SharedPreferences. */
+class AppSettings(context: Context) {
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    private val _themeMode = MutableStateFlow(prefs.getString("theme_mode", "{{THEME}}") ?: "{{THEME}}")
+    /** "system", "light" or "dark". */
+    val themeMode: StateFlow<String> = _themeMode.asStateFlow()
+
+    fun setThemeMode(mode: String) {
+        prefs.edit().putString("theme_mode", mode).apply()
+        _themeMode.value = mode
+    }
+
+    private val _notifications = MutableStateFlow(prefs.getBoolean("notifications", true))
+    val notifications: StateFlow<Boolean> = _notifications.asStateFlow()
+
+    fun setNotifications(on: Boolean) {
+        prefs.edit().putBoolean("notifications", on).apply()
+        _notifications.value = on
+    }
+
+    fun getString(key: String, default: String = ""): String = prefs.getString("user_$key", default) ?: default
+    fun putString(key: String, value: String) { prefs.edit().putString("user_$key", value).apply() }
+}
+"#;
+
+const AUTH_STORE: &str = r#"package {{PKG}}.data
+
+import android.content.Context
+import java.security.MessageDigest
+import java.security.SecureRandom
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Local accounts. Passwords are stored as salted SHA-256 hashes on this device only;
+ * there is no server. Good for personal apps; not a replacement for real online authentication.
+ */
+class AuthStore(context: Context) {
+    private val prefs = context.getSharedPreferences("auth", Context.MODE_PRIVATE)
+    private val _currentUser = MutableStateFlow(prefs.getString("current", null))
+    /** E-mail address of the signed-in user, or null. */
+    val currentUser: StateFlow<String?> = _currentUser.asStateFlow()
+
+    fun displayName(email: String? = _currentUser.value): String =
+        email?.let { prefs.getString("name_" + it.lowercase(), null) } ?: (email ?: "")
+
+    /** Returns null on success, otherwise a message to show. */
+    fun register(name: String, email: String, password: String): String? {
+        val key = email.trim().lowercase()
+        if (name.isBlank()) return "Please enter your name"
+        if (!key.contains("@") || key.length < 5) return "Please enter a valid e-mail address"
+        if (password.length < 6) return "The password needs at least 6 characters"
+        if (prefs.contains("hash_$key")) return "An account with this e-mail already exists"
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        prefs.edit()
+            .putString("salt_$key", salt)
+            .putString("hash_$key", hash(salt, password))
+            .putString("name_$key", name.trim())
+            .putString("current", key)
+            .apply()
+        _currentUser.value = key
+        return null
+    }
+
+    /** Returns null on success, otherwise a message to show. */
+    fun login(email: String, password: String): String? {
+        val key = email.trim().lowercase()
+        val salt = prefs.getString("salt_$key", null) ?: return "Unknown e-mail address"
+        if (prefs.getString("hash_$key", null) != hash(salt, password)) return "Wrong password"
+        prefs.edit().putString("current", key).apply()
+        _currentUser.value = key
+        return null
+    }
+
+    fun logout() {
+        prefs.edit().remove("current").apply()
+        _currentUser.value = null
+    }
+
+    private fun hash(salt: String, password: String): String =
+        MessageDigest.getInstance("SHA-256").digest((salt + password).toByteArray()).joinToString("") { "%02x".format(it) }
+}
+"#;
+
+pub fn kt_type(f: &Field) -> &'static str {
+    match f.ty.as_str() { "Int" => "Int", "Long" | "Date" => "Long", "Double" => "Double", "Boolean" => "Boolean", _ => "String" }
+}
+
+pub fn kt_default(f: &Field) -> &'static str {
+    match f.ty.as_str() { "Int" => "0", "Long" => "0L", "Date" => "System.currentTimeMillis()", "Double" => "0.0", "Boolean" => "false", _ => "\"\"" }
+}
+
+fn model(spec: &AppSpec, e: &Entity) -> String {
+    let mut props = String::from("    val id: Long = 0L,\n");
+    for f in &e.fields {
+        props.push_str(&format!("    val {}: {} = {},\n", f.name, kt_type(f), kt_default(f)));
+    }
+    props.push_str("    val createdAt: Long = System.currentTimeMillis(),\n");
+    let mut to = String::from("        put(\"id\", id)\n");
+    let mut from = String::from("            id = o.optLong(\"id\", 0L),\n");
+    for f in &e.fields {
+        to.push_str(&format!("        put(\"{0}\", {0})\n", f.name));
+        let getter = match f.ty.as_str() {
+            "Int" => format!("o.optInt(\"{}\", 0)", f.name),
+            "Long" => format!("o.optLong(\"{}\", 0L)", f.name),
+            "Date" => format!("o.optLong(\"{}\", System.currentTimeMillis())", f.name),
+            "Double" => format!("o.optDouble(\"{}\", 0.0).let {{ if (it.isNaN()) 0.0 else it }}", f.name),
+            "Boolean" => format!("o.optBoolean(\"{}\", false)", f.name),
+            _ => format!("o.optString(\"{}\", \"\")", f.name),
+        };
+        from.push_str(&format!("            {} = {},\n", f.name, getter));
+    }
+    to.push_str("        put(\"createdAt\", createdAt)\n");
+    from.push_str("            createdAt = o.optLong(\"createdAt\", System.currentTimeMillis()),\n");
+    let fields_doc: String = e.fields.iter().map(|f| format!(" *  - {}: {}{}\n", f.name, f.ty, if f.required { " (required)" } else { "" })).collect();
+    format!(r#"package {pkg}.data.model
+
+import org.json.JSONObject
+
+/**
+ * {name}
+{fields_doc} */
+data class {name}(
+{props}) {{
+    fun toJson(): JSONObject = JSONObject().apply {{
+{to}    }}
+
+    companion object {{
+        fun fromJson(o: JSONObject): {name} = {name}(
+{from}        )
+    }}
+}}
+"#, pkg = spec.package, name = e.name)
+}
+
+fn repository(spec: &AppSpec, e: &Entity) -> String {
+    let file = format!("{}.json", lower_camel(&e.name));
+    fill(REPOSITORY, &[("PKG", &spec.package), ("E", &e.name), ("FILE", &file)])
+}
+
+const REPOSITORY: &str = r#"package {{PKG}}.data
+
+import android.content.Context
+import {{PKG}}.data.model.{{E}}
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+
+/**
+ * Stores {{E}} items in a JSON file in the app's private storage, so they survive app restarts.
+ * Observe [items] from Compose with `val list by AppData.<name>.items.collectAsState()`.
+ */
+class {{E}}Repository(context: Context) {
+    private val file = File(context.filesDir, "{{FILE}}")
+    private val _items = MutableStateFlow(load())
+    val items: StateFlow<List<{{E}}>> = _items.asStateFlow()
+
+    fun all(): List<{{E}}> = _items.value
+
+    fun get(id: Long): {{E}}? = _items.value.firstOrNull { it.id == id }
+
+    /** Adds the item; an id of 0 gets a new unique id. Returns the stored item. */
+    fun add(item: {{E}}): {{E}} {
+        val stored = if (item.id == 0L) item.copy(id = nextId()) else item
+        save(_items.value.filter { it.id != stored.id } + stored)
+        return stored
+    }
+
+    fun update(item: {{E}}) {
+        save(_items.value.map { if (it.id == item.id) item else it })
+    }
+
+    /** Adds the item if it is new (id 0 or unknown), otherwise updates it. */
+    fun upsert(item: {{E}}): {{E}} = if (item.id != 0L && get(item.id) != null) { update(item); item } else add(item)
+
+    fun delete(id: Long) {
+        save(_items.value.filter { it.id != id })
+    }
+
+    fun clear() {
+        save(emptyList())
+    }
+
+    private fun nextId(): Long = (_items.value.maxOfOrNull { it.id } ?: 0L) + 1L
+
+    private fun load(): List<{{E}}> = try {
+        if (!file.exists()) emptyList() else {
+            val array = JSONArray(file.readText())
+            (0 until array.length()).map { {{E}}.fromJson(array.getJSONObject(it)) }
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    @Synchronized
+    private fun save(list: List<{{E}}>) {
+        _items.value = list
+        val array = JSONArray()
+        list.forEach { array.put(it.toJson()) }
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(array.toString())
+        if (!tmp.renameTo(file)) {
+            file.writeText(array.toString())
+            tmp.delete()
+        }
+    }
+}
+"#;
+
+fn navigation(spec: &AppSpec) -> String {
+    let pkg = &spec.package;
+    let mut routes = String::new();
+    for s in &spec.screens {
+        routes.push_str(&format!("    const val {0} = \"{0}\"\n", s.id));
+    }
+    let home = spec.screens.iter().find(|s| s.kind == "dashboard").or_else(|| spec.bottom_nav().into_iter().next())
+        .or_else(|| spec.screens.iter().find(|s| !matches!(s.kind.as_str(), "login" | "register" | "form" | "detail")))
+        .unwrap_or(&spec.screens[0]);
+    routes.push_str(&format!("\n    /** First screen. */\n    const val Start = {}\n    /** Main screen after signing in. */\n    const val Home = {}\n", spec.start_screen, home.id));
+    let bottom = spec.bottom_nav();
+    let bottom_items: String = bottom.iter().map(|s| format!("    BottomItem(Routes.{}, {}, Icons.Filled.{}),\n", s.id, kt_string(&s.title), s.icon)).collect();
+    let mut dests = String::new();
+    for s in &spec.screens {
+        dests.push_str(&format!(
+            "            composable(\n                route = \"${{Routes.{id}}}?itemId={{itemId}}\",\n                arguments = listOf(navArgument(\"itemId\") {{ type = NavType.LongType; defaultValue = -1L }}),\n            ) {{ entry ->\n                {id}Screen(nav, entry.arguments?.getLong(\"itemId\") ?: -1L)\n            }}\n",
+            id = s.id));
+    }
+    let nav_style = if bottom.is_empty() || spec.design.navigation == "none" { "none" } else { spec.design.navigation.as_str() };
+    fill(NAVIGATION_KT, &[("PKG", pkg), ("ROUTES", &routes), ("BOTTOM", &bottom_items), ("DESTS", &dests), ("NAVSTYLE", nav_style)])
+}
+
+const NAVIGATION_KT: &str = r#"package {{PKG}}.navigation
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import {{PKG}}.ui.screens.*
+import {{PKG}}.ui.theme.AppTokens
+
+/** Route names of all screens. Use them with AppNavigator.open(Routes.X). */
+object Routes {
+{{ROUTES}}}
+
+/** Navigation helper passed to every screen. */
+class AppNavigator(private val controller: NavHostController) {
+    /** Open a screen. itemId is passed to the screen (e.g. the item to edit); -1 means none/new. */
+    fun open(route: String, itemId: Long = -1L) {
+        controller.navigate("$route?itemId=$itemId") { launchSingleTop = true }
+    }
+
+    /** Switch to a top-level screen (like tapping it in the bottom bar). */
+    fun openTop(route: String) {
+        controller.navigate("$route?itemId=-1") {
+            popUpTo(controller.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    /** Open a screen and clear the back stack (e.g. after signing in or out). */
+    fun replaceAll(route: String) {
+        controller.navigate("$route?itemId=-1") {
+            popUpTo(controller.graph.id) { inclusive = true }
+            launchSingleTop = true
+        }
+    }
+
+    fun back() {
+        controller.popBackStack()
+    }
+
+    fun canGoBack(): Boolean = controller.previousBackStackEntry != null
+}
+
+private data class BottomItem(val route: String, val label: String, val icon: ImageVector)
+
+private val bottomItems = listOf(
+{{BOTTOM}})
+
+private const val NAV_STYLE = "{{NAVSTYLE}}"
+
+@Composable
+fun AppRoot() {
+    val controller = rememberNavController()
+    val nav = remember(controller) { AppNavigator(controller) }
+    val backStack by controller.currentBackStackEntryAsState()
+    val current = backStack?.destination?.route?.substringBefore("?")
+    val showNav = NAV_STYLE != "none" && bottomItems.any { it.route == current }
+    val background = if (AppTokens.GradientBackground) {
+        Modifier.background(
+            Brush.verticalGradient(
+                listOf(
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    MaterialTheme.colorScheme.background,
+                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.30f),
+                ),
+            ),
+        )
+    } else {
+        Modifier.background(MaterialTheme.colorScheme.background)
+    }
+    Box(modifier = Modifier.fillMaxSize().then(background)) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            bottomBar = {
+                if (showNav && NAV_STYLE == "bottom") {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = AppTokens.SurfaceAlpha),
+                    ) {
+                        bottomItems.forEach { item ->
+                            NavigationBarItem(
+                                selected = current == item.route,
+                                onClick = { nav.openTop(item.route) },
+                                icon = { Icon(item.icon, contentDescription = item.label) },
+                                label = { Text(item.label) },
+                            )
+                        }
+                    }
+                }
+            },
+        ) { padding ->
+            Row(modifier = Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
+                if (showNav && NAV_STYLE == "rail") {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = AppTokens.SurfaceAlpha)) {
+                        bottomItems.forEach { item ->
+                            NavigationRailItem(
+                                selected = current == item.route,
+                                onClick = { nav.openTop(item.route) },
+                                icon = { Icon(item.icon, contentDescription = item.label) },
+                                label = { Text(item.label) },
+                            )
+                        }
+                    }
+                }
+                NavHost(
+                    navController = controller,
+                    startDestination = "${Routes.Start}?itemId={itemId}",
+                    modifier = Modifier.weight(1f),
+                ) {
+{{DESTS}}                }
+            }
+        }
+    }
+}
+"#;
+
+fn color_kt(spec: &AppSpec) -> String {
+    let (light, dark) = schemes(&spec.primary_color, &spec.secondary_color, &spec.design.style);
+    let block = |name: &str, s: &crate::android::colors::Scheme, f: &str| {
+        let mut o = format!("val {name} = {f}(\n");
+        for (k, c) in &s.entries {
+            o.push_str(&format!("    {k} = {},\n", c.kt()));
+        }
+        o.push_str(")\n");
+        o
+    };
+    format!(
+        "package {}.ui.theme\n\nimport androidx.compose.material3.darkColorScheme\nimport androidx.compose.material3.lightColorScheme\nimport androidx.compose.ui.graphics.Color\n\n// Generated from primary {} and secondary {} ({} style).\n{}\n{}",
+        spec.package, spec.primary_color, spec.secondary_color, spec.design.style,
+        block("LightColors", &light, "lightColorScheme"), block("DarkColors", &dark, "darkColorScheme"))
+}
+
+fn tokens_kt(spec: &AppSpec) -> String {
+    let d = &spec.design;
+    format!(r#"package {pkg}.ui.theme
+
+import androidx.compose.ui.unit.dp
+
+/** Design tokens ({style} style). Use these instead of hard-coded sizes so the whole app stays consistent. */
+object AppTokens {{
+    const val Style = "{style}"
+    val CornerRadius = {radius}.dp
+    val Spacing = {spacing}.dp
+    val SpacingSmall = {small}.dp
+    val SpacingLarge = {large}.dp
+    val CardElevation = {elev}.dp
+    val ButtonHeight = {bh}.dp
+    val BorderWidth = {bw}.dp
+    /** filled, tonal or outlined */
+    const val ButtonStyle = "{bs}"
+    /** elevated, outlined, filled, glass or soft */
+    const val CardStyle = "{cs}"
+    const val SurfaceAlpha = {alpha}f
+    const val GradientBackground = {grad}
+    const val LargeTitles = {large_titles}
+}}
+"#, pkg = spec.package, style = d.style, radius = d.corner_radius, spacing = d.spacing, small = (d.spacing / 2).max(4),
+        large = d.spacing * 3 / 2, elev = d.card_elevation, bh = d.button_height, bw = d.border_width, bs = d.button_style,
+        cs = d.card_style, alpha = d.surface_alpha, grad = d.gradient_background, large_titles = d.style == "ios")
+}
+
+fn type_kt(spec: &AppSpec) -> String {
+    let d = &spec.design;
+    let family = match d.font_family.as_str() { "serif" => "FontFamily.Serif", "mono" => "FontFamily.Monospace", _ => "FontFamily.SansSerif" };
+    let s = |x: f32| format!("{:.1}", x * d.font_scale);
+    format!(r#"package {pkg}.ui.theme
+
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+
+private val family = {family}
+private val titleWeight = FontWeight({w})
+
+val AppTypography = Typography(
+    displaySmall = TextStyle(fontFamily = family, fontWeight = titleWeight, fontSize = {a}.sp, lineHeight = {a2}.sp),
+    headlineMedium = TextStyle(fontFamily = family, fontWeight = titleWeight, fontSize = {b}.sp, lineHeight = {b2}.sp),
+    headlineSmall = TextStyle(fontFamily = family, fontWeight = titleWeight, fontSize = {c}.sp, lineHeight = {c2}.sp),
+    titleLarge = TextStyle(fontFamily = family, fontWeight = titleWeight, fontSize = {d}.sp, lineHeight = {d2}.sp),
+    titleMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.Medium, fontSize = {e}.sp, lineHeight = {e2}.sp),
+    bodyLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.Normal, fontSize = {f}.sp, lineHeight = {f2}.sp),
+    bodyMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.Normal, fontSize = {g}.sp, lineHeight = {g2}.sp),
+    labelLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.Medium, fontSize = {h}.sp, lineHeight = {h2}.sp),
+)
+"#, pkg = spec.package, family = family, w = d.title_weight, a = s(36.0), a2 = s(44.0), b = s(28.0), b2 = s(36.0), c = s(24.0), c2 = s(32.0),
+        d = s(22.0), d2 = s(28.0), e = s(16.0), e2 = s(24.0), f = s(16.0), f2 = s(24.0), g = s(14.0), g2 = s(20.0), h = s(14.0), h2 = s(20.0))
+}
+
+const THEME_KT: &str = r#"package {{PKG}}.ui.theme
+
+import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import {{PKG}}.data.AppData
+
+private const val DYNAMIC_COLOR = {{DYNAMIC}}
+
+val AppShapes = Shapes(
+    extraSmall = RoundedCornerShape(AppTokens.CornerRadius / 3),
+    small = RoundedCornerShape(AppTokens.CornerRadius / 2),
+    medium = RoundedCornerShape(AppTokens.CornerRadius),
+    large = RoundedCornerShape(AppTokens.CornerRadius * 1.5f),
+    extraLarge = RoundedCornerShape(AppTokens.CornerRadius * 2),
+)
+
+/** True when the app currently shows its dark theme. */
+@Composable
+fun isAppInDarkTheme(): Boolean {
+    val mode by AppData.settings.themeMode.collectAsState()
+    return when (mode) {
+        "dark" -> true
+        "light" -> false
+        else -> isSystemInDarkTheme()
+    }
+}
+
+@Composable
+fun AppTheme(content: @Composable () -> Unit) {
+    val dark = isAppInDarkTheme()
+    val colors = when {
+        DYNAMIC_COLOR && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            val context = LocalContext.current
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+        dark -> DarkColors
+        else -> LightColors
+    }
+    MaterialTheme(colorScheme = colors, typography = AppTypography, shapes = AppShapes, content = content)
+}
+"#;
+
+const COMPONENTS_KT: &str = r#"package {{PKG}}.ui.components
+
+import android.app.DatePickerDialog
+import android.content.Context
+import java.util.Calendar
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import {{PKG}}.navigation.AppNavigator
+import {{PKG}}.ui.theme.AppTokens
+
+/**
+ * Standard screen frame: top bar (with back button when [showBack]), optional actions and floating
+ * action button, and the screen content. Use it for every screen so the app looks consistent.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppScreen(
+    title: String,
+    nav: AppNavigator,
+    showBack: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {},
+    floatingActionButton: @Composable () -> Unit = {},
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    val barColors = TopAppBarDefaults.topAppBarColors(
+        containerColor = if (AppTokens.GradientBackground) Color.Transparent else MaterialTheme.colorScheme.background,
+    )
+    val navigationIcon: @Composable () -> Unit = {
+        if (showBack) {
+            IconButton(onClick = { nav.back() }) { Icon(Icons.Filled.ArrowBack, contentDescription = "Back") }
+        }
+    }
+    Scaffold(
+        containerColor = Color.Transparent,
+        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
+        topBar = {
+            if (AppTokens.LargeTitles && !showBack) {
+                LargeTopAppBar(title = { Text(title) }, navigationIcon = navigationIcon, actions = actions, colors = barColors)
+            } else {
+                TopAppBar(
+                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = navigationIcon,
+                    actions = actions,
+                    colors = barColors,
+                )
+            }
+        },
+        floatingActionButton = floatingActionButton,
+        content = content,
+    )
+}
+
+/** A card in the app's card style (elevated, outlined, filled, glass or soft). */
+@Composable
+fun AppCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(AppTokens.CornerRadius)
+    val base = modifier.fillMaxWidth()
+    val clickable = if (onClick != null) base.clip(shape).clickable { onClick() } else base
+    val inner: @Composable ColumnScope.() -> Unit = {
+        Column(modifier = Modifier.padding(AppTokens.Spacing)) { content() }
+    }
+    when (AppTokens.CardStyle) {
+        "outlined" -> OutlinedCard(
+            modifier = clickable,
+            shape = shape,
+            border = BorderStroke(if (AppTokens.BorderWidth > 0.dp) AppTokens.BorderWidth else 1.dp, MaterialTheme.colorScheme.outlineVariant),
+            content = inner,
+        )
+        "filled" -> Card(
+            modifier = clickable,
+            shape = shape,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            content = inner,
+        )
+        "glass" -> Card(
+            modifier = clickable,
+            shape = shape,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = AppTokens.SurfaceAlpha)),
+            border = BorderStroke(AppTokens.BorderWidth, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)),
+            content = inner,
+        )
+        "soft" -> Card(
+            modifier = clickable.shadow(AppTokens.CardElevation, shape, clip = false),
+            shape = shape,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background),
+            content = inner,
+        )
+        else -> ElevatedCard(
+            modifier = clickable,
+            shape = shape,
+            elevation = CardDefaults.elevatedCardElevation(defaultElevation = AppTokens.CardElevation),
+            content = inner,
+        )
+    }
+}
+
+/** A button in the app's button style. */
+@Composable
+fun AppButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+) {
+    val shape = RoundedCornerShape(AppTokens.CornerRadius)
+    val m = modifier.heightIn(min = AppTokens.ButtonHeight)
+    val label: @Composable RowScope.() -> Unit = {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(text)
+    }
+    when (AppTokens.ButtonStyle) {
+        "tonal" -> FilledTonalButton(onClick = onClick, modifier = m, enabled = enabled, shape = shape, content = label)
+        "outlined" -> OutlinedButton(onClick = onClick, modifier = m, enabled = enabled, shape = shape, content = label)
+        else -> Button(onClick = onClick, modifier = m, enabled = enabled, shape = shape, content = label)
+    }
+}
+
+@Composable
+fun SectionHeader(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = modifier.padding(top = AppTokens.Spacing, bottom = AppTokens.SpacingSmall),
+    )
+}
+
+/** Shown when a list has no items yet. */
+@Composable
+fun EmptyState(title: String, message: String, icon: ImageVector, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(AppTokens.SpacingLarge * 2),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+        Spacer(Modifier.height(AppTokens.Spacing))
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(4.dp))
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
+}
+
+/** A small card with a big number, e.g. "Tasks done: 12". */
+@Composable
+fun StatCard(label: String, value: String, modifier: Modifier = Modifier, icon: ImageVector? = null) {
+    AppCard(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+/** A simple bar chart drawn with Canvas (no chart library needed). */
+@Composable
+fun SimpleBarChart(
+    values: List<Float>,
+    labels: List<String>,
+    modifier: Modifier = Modifier,
+    barColor: Color = MaterialTheme.colorScheme.primary,
+) {
+    val max = (values.maxOrNull() ?: 0f).coerceAtLeast(1f)
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    Column(modifier = modifier.fillMaxWidth()) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(140.dp)) {
+            if (values.isEmpty()) return@Canvas
+            val slot = size.width / values.size
+            val barWidth = slot * 0.6f
+            values.forEachIndexed { i, v ->
+                val x = i * slot + (slot - barWidth) / 2f
+                drawRoundRect(color = track, topLeft = Offset(x, 0f), size = Size(barWidth, size.height), cornerRadius = CornerRadius(8f, 8f))
+                val h = size.height * (v / max)
+                drawRoundRect(color = barColor, topLeft = Offset(x, size.height - h), size = Size(barWidth, h), cornerRadius = CornerRadius(8f, 8f))
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth()) {
+            labels.forEach {
+                Text(it, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** A labelled progress bar, progress from 0f to 1f. */
+@Composable
+fun ProgressRow(label: String, progress: Float, modifier: Modifier = Modifier) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text("${(progress.coerceIn(0f, 1f) * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
+        }
+        Spacer(Modifier.height(4.dp))
+        LinearProgressIndicator(
+            progress = { progress.coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+        )
+    }
+}
+
+@Composable
+fun SearchField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth(),
+        placeholder = { Text(placeholder) },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        singleLine = true,
+        shape = RoundedCornerShape(AppTokens.CornerRadius),
+    )
+}
+
+/** A text field for numbers; returns the text so the caller decides how to parse it. */
+@Composable
+fun NumberField(value: String, onValueChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, decimal: Boolean = false) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { text -> onValueChange(text.filter { it.isDigit() || it == '-' || (decimal && (it == '.' || it == ',')) }) },
+        label = { Text(label) },
+        modifier = modifier.fillMaxWidth(),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Number),
+        shape = RoundedCornerShape(AppTokens.CornerRadius),
+    )
+}
+
+/** Shows the system date picker; [onPicked] receives the chosen day as epoch millis. */
+fun pickDate(context: Context, initial: Long, onPicked: (Long) -> Unit) {
+    val c = Calendar.getInstance().apply { timeInMillis = initial }
+    DatePickerDialog(
+        context,
+        { _, year, month, day ->
+            val picked = Calendar.getInstance().apply {
+                timeInMillis = initial
+                set(year, month, day)
+            }
+            onPicked(picked.timeInMillis)
+        },
+        c.get(Calendar.YEAR),
+        c.get(Calendar.MONTH),
+        c.get(Calendar.DAY_OF_MONTH),
+    ).show()
+}
+
+@Composable
+fun ConfirmDialog(title: String, text: String, confirmLabel: String = "Delete", onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = { TextButton(onClick = { onConfirm(); onDismiss() }) { Text(confirmLabel) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+"#;
+
+const FORMATTERS_KT: &str = r#"package {{PKG}}.util
+
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+object Formatters {
+    fun date(millis: Long): String = SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(millis))
+    fun dateTime(millis: Long): String = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(millis))
+    fun shortDay(millis: Long): String = SimpleDateFormat("EEE", Locale.getDefault()).format(Date(millis))
+    fun number(value: Double): String = if (value == Math.floor(value) && !value.isInfinite()) value.toLong().toString() else String.format(Locale.getDefault(), "%.2f", value)
+    fun money(value: Double): String = NumberFormat.getCurrencyInstance().format(value)
+
+    /** Start of the day (00:00) for the given time. */
+    fun startOfDay(millis: Long): Long = Calendar.getInstance().apply {
+        timeInMillis = millis
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    fun isToday(millis: Long): Boolean = startOfDay(millis) == startOfDay(System.currentTimeMillis())
+
+    /** The start of each of the last [days] days, oldest first. */
+    fun lastDays(days: Int): List<Long> {
+        val today = startOfDay(System.currentTimeMillis())
+        return (days - 1 downTo 0).map { today - it * 24L * 60 * 60 * 1000 }
+    }
+}
+"#;
+
+const FORMATTERS_TEST: &str = r#"package {{PKG}}
+
+import {{PKG}}.util.Formatters
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FormattersTest {
+    @Test
+    fun wholeNumbersHaveNoDecimals() {
+        assertEquals("12", Formatters.number(12.0))
+    }
+
+    @Test
+    fun lastDaysAreOrderedOldestFirst() {
+        val days = Formatters.lastDays(7)
+        assertEquals(7, days.size)
+        assertTrue(days.zipWithNext().all { (a, b) -> a < b })
+    }
+
+    @Test
+    fun todayIsToday() {
+        assertTrue(Formatters.isToday(System.currentTimeMillis()))
+    }
+}
+"#;
+
+fn project_readme(spec: &AppSpec) -> String {
+    let screens: String = spec.screens.iter().map(|s| format!("- **{}** (`{}Screen.kt`, {}): {}\n", s.title, s.id, s.kind, s.description)).collect();
+    let feats: String = spec.features.iter().map(|f| format!("- {}: {}\n", f.name, f.description)).collect();
+    format!("# {}\n\n{}\n\nGenerated by Local Android Studio.\n\n## Features\n{}\n## Screens\n{}\n## Build\n\n```bash\n./gradlew assembleDebug\n```\n\nThe APK is written to `app/build/outputs/apk/debug/`.\n\n## Architecture\n{}\n",
+        spec.name, spec.description, feats, screens, spec.architecture)
+}
+
+/// A compact description of the generated API, given to the AI so it writes code that fits.
+pub fn contract(spec: &AppSpec) -> String {
+    let pkg = &spec.package;
+    let mut c = format!("Package: {pkg}\nEvery screen is a file {pkg}.ui.screens.<Id>Screen with exactly this signature:\n  @Composable fun <Id>Screen(nav: AppNavigator, itemId: Long = -1L)\n\n");
+    c.push_str("NAVIGATION (package navigation):\n  Routes constants: ");
+    c.push_str(&spec.screens.iter().map(|s| format!("Routes.{}", s.id)).collect::<Vec<_>>().join(", "));
+    c.push_str(", Routes.Home\n  nav.open(Routes.X)            // open a screen\n  nav.open(Routes.X, item.id)   // open a screen for an item (it receives itemId)\n  nav.openTop(Routes.X)         // switch tab\n  nav.replaceAll(Routes.X)      // clear back stack (after login/logout)\n  nav.back()\n\n");
+    c.push_str("DATA (package data, everything persists on the device):\n");
+    for e in &spec.entities {
+        let fields: Vec<String> = e.fields.iter().map(|f| format!("{}: {}", f.name, kt_type(f))).collect();
+        c.push_str(&format!("  data class {}(val id: Long = 0L, {}, val createdAt: Long)   // Date fields are epoch millis (Long)\n", e.name, fields.join(", ")));
+        c.push_str(&format!("  AppData.{p}: {e}Repository with: items: StateFlow<List<{e}>>, all(), get(id: Long): {e}?, add(item): {e}, update(item), upsert(item), delete(id: Long), clear()\n",
+            p = repo_property(&e.name), e = e.name));
+        c.push_str(&format!("    usage: val {p} by AppData.{p}.items.collectAsState()\n", p = repo_property(&e.name)));
+    }
+    c.push_str("  AppData.settings: themeMode: StateFlow<String> (\"system\"|\"light\"|\"dark\"), setThemeMode(m), notifications: StateFlow<Boolean>, setNotifications(b), getString(key), putString(key, value)\n");
+    if spec.has_auth() {
+        c.push_str("  AppData.auth: currentUser: StateFlow<String?>, displayName(): String, register(name, email, password): String? (null = ok, else error message), login(email, password): String?, logout()\n");
+    }
+    c.push_str("\nUI COMPONENTS (package ui.components) — use them for a consistent design:\n");
+    c.push_str("  AppScreen(title: String, nav: AppNavigator, showBack: Boolean = false, actions: @Composable RowScope.() -> Unit = {}, floatingActionButton: @Composable () -> Unit = {}) { padding -> ... }   // ALWAYS apply Modifier.padding(padding) to the content\n");
+    c.push_str("  AppCard(modifier, onClick: (() -> Unit)? = null) { column content }\n  AppButton(text, onClick, modifier, icon: ImageVector? = null, enabled = true)\n  SectionHeader(text)\n  EmptyState(title, message, icon: ImageVector)\n  StatCard(label: String, value: String, modifier, icon: ImageVector? = null)\n  SimpleBarChart(values: List<Float>, labels: List<String>, modifier)\n  ProgressRow(label: String, progress: Float)\n  SearchField(value, onValueChange, placeholder)\n  NumberField(value: String, onValueChange: (String) -> Unit, label: String, decimal: Boolean = false)\n  ConfirmDialog(title, text, confirmLabel = \"Delete\", onConfirm, onDismiss)\n  pickDate(context, initialMillis) { millis -> ... }   // date picker; get context with LocalContext.current\n");
+    c.push_str("THEME (package ui.theme): AppTokens.Spacing, AppTokens.SpacingSmall, AppTokens.SpacingLarge, AppTokens.CornerRadius (Dp); MaterialTheme.colorScheme / typography; isAppInDarkTheme()\n");
+    c.push_str("UTIL (package util): Formatters.date(millis), dateTime(millis), shortDay(millis), number(double), money(double), startOfDay(millis), isToday(millis), lastDays(n): List<Long>\n");
+    c.push_str(&format!("ICONS: only Icons.Filled.<Name> with Name one of: {}\n", crate::android::icons::CORE_ICONS.join(", ")));
+    c
+}
+
+#[cfg(test)]
+pub mod tests_support {
+    use crate::android::spec::{normalize, AppSpec, UserConfig};
+    use serde_json::json;
+
+    pub fn sample() -> AppSpec {
+        normalize(&json!({
+            "name": "Todo Pro", "package": "com.example.todopro",
+            "entities": [{"name": "Task", "fields": [{"name": "title", "type": "String", "required": true}, {"name": "done", "type": "Boolean"},
+                {"name": "due", "type": "Date"}, {"name": "priority", "type": "Int"}, {"name": "cost", "type": "Double"}]}],
+            "screens": [{"id": "Dashboard", "kind": "dashboard", "in_bottom_nav": true}, {"id": "Tasks", "kind": "list", "entity": "Task", "in_bottom_nav": true},
+                {"id": "TaskEdit", "kind": "form", "entity": "Task"}, {"id": "Stats", "kind": "stats", "in_bottom_nav": true},
+                {"id": "Settings", "kind": "settings", "in_bottom_nav": true}, {"id": "About", "kind": "custom"}]
+        }), &UserConfig::default(), "todo").0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_expected_files() {
+        let spec = tests_support::sample();
+        let g = generate(&spec);
+        let names: Vec<&str> = g.files.iter().map(|(n, _)| n.as_str()).collect();
+        for want in ["settings.gradle.kts", "build.gradle.kts", "app/build.gradle.kts", "app/src/main/AndroidManifest.xml",
+            "app/src/main/java/com/example/todopro/MainActivity.kt", "app/src/main/java/com/example/todopro/data/TaskRepository.kt",
+            "app/src/main/java/com/example/todopro/navigation/Navigation.kt", "app/src/main/java/com/example/todopro/ui/theme/Theme.kt"] {
+            assert!(names.contains(&want), "missing {want}");
+        }
+        let nav = &g.files.iter().find(|(n, _)| n.ends_with("Navigation.kt")).unwrap().1;
+        assert!(nav.contains("const val TaskEdit = \"TaskEdit\""));
+        assert!(nav.contains("TaskEditScreen(nav,"));
+        let gradle = &g.files.iter().find(|(n, _)| n == "app/build.gradle.kts").unwrap().1;
+        assert!(gradle.contains("applicationId = \"com.example.todopro\""));
+        assert!(gradle.contains("/META-INF/{AL2.0,LGPL2.1}"));
+        let model = &g.files.iter().find(|(n, _)| n.ends_with("model/Task.kt")).unwrap().1;
+        assert!(model.contains("val due: Long = System.currentTimeMillis()"));
+        // no unfilled placeholders anywhere
+        for (n, c) in &g.files {
+            assert!(!c.contains("{{"), "placeholder left in {n}");
+        }
+    }
+
+    #[test]
+    fn escapes() {
+        assert_eq!(kt_string("a\"$b"), "\"a\\\"\\$b\"");
+        assert_eq!(xml_escape("Tom's & <b>"), "Tom\\'s &amp; &lt;b&gt;");
+    }
+}
