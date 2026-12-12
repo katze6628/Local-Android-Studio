@@ -8,5 +8,6 @@ pub mod icons;
 pub mod kotlin_check;
 pub mod scaffold;
 pub mod spec;
+pub mod techconfig;
 pub mod templates;
 pub mod versions;

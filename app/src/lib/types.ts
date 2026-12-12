@@ -84,7 +84,7 @@ export interface DesignTokens {
   font_family: "sans" | "serif" | "mono" | "rounded";
   title_weight: number;
   font_scale: number;
-  navigation: "bottom" | "rail" | "none";
+  navigation: "bottom" | "drawer" | "tabs" | "rail" | "none";
   icon_style: string;
   dynamic_color: boolean;
   default_primary: string;
@@ -108,6 +108,7 @@ export interface Screen {
 export interface Feature { name: string; description: string; screens: string[] }
 
 export interface AppSpec {
+  tech?: TechConfig;
   name: string; package: string; description: string; overview: string;
   min_sdk: number; target_sdk: number; orientation: string; theme_mode: string;
   primary_color: string; secondary_color: string; background_color?: string | null; design: DesignTokens; icon_glyph: string;
@@ -119,6 +120,8 @@ export interface UserConfig {
   name: string; package: string; description: string; min_sdk: number; target_sdk: number;
   primary_color: string; secondary_color: string; theme_mode: string; orientation: string;
   design_style: string; design?: DesignTokens | null; custom_icon_png?: string | null; ui_mode: string;
+  /** App Configuration Studio choices; null = recommended defaults. */
+  tech?: TechConfig | null;
 }
 
 export interface SpecProposal { spec: AppSpec; notes: string[]; questions: string[]; analysis: unknown }
@@ -220,3 +223,16 @@ export type Page =
   | { name: "templates" }
   | { name: "settings" }
   | { name: "result"; report: BuildReport };
+
+// ---- App Configuration Studio (src-tauri/src/android/techconfig.rs)
+export interface TechConfig {
+  mode: "beginner" | "advanced";
+  language: string; ui: string; storage: string; architecture: string; min_sdk: number;
+  design: string; navigation: string;
+  unit_tests: boolean; ui_tests: boolean; offline: boolean; api: boolean; multilingual: boolean; dark_mode: boolean;
+}
+export interface TechOption { id: string; label: string; status: "available" | "planned"; summary: string; pros: string[]; cons: string[] }
+export interface TechCategory { key: string; label: string; help: string; kind: "one" | "many" | "number"; options: TechOption[] }
+export interface TechIssue { level: "error" | "warning" | "info"; fields: string[]; message: string }
+export interface TechProfile { id: string; name: string; description: string; config: TechConfig; builtin: boolean; updated?: string }
+export interface TechCatalog { categories: TechCategory[]; min_sdk_range: [number, number]; recommended: TechConfig; builtin_profiles: TechProfile[] }

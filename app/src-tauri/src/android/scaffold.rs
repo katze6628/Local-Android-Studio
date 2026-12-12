@@ -94,6 +94,9 @@ pub fn generate(spec: &AppSpec) -> Generated {
     for e in &spec.entities {
         f.push((format!("{root}/data/model/{}.kt", e.name), model(spec, e)));
         f.push((format!("{root}/data/{}Repository.kt", e.name), repository(spec, e)));
+        if spec.tech.architecture == "mvvm" {
+            f.push((format!("{root}/ui/viewmodel/{}ViewModel.kt", e.name), view_model(spec, e)));
+        }
     }
     f.push((format!("{root}/navigation/Navigation.kt"), navigation(spec)));
     f.push((format!("{root}/ui/theme/Color.kt"), color_kt(spec)));
@@ -102,8 +105,13 @@ pub fn generate(spec: &AppSpec) -> Generated {
     f.push((format!("{root}/ui/theme/Theme.kt"), fill(THEME_KT, &[("PKG", pkg), ("DYNAMIC", if spec.design.dynamic_color { "true" } else { "false" })])));
     f.push((format!("{root}/ui/components/Components.kt"), fill(COMPONENTS_KT, &[("PKG", pkg)])));
     f.push((format!("{root}/util/Formatters.kt"), fill(FORMATTERS_KT, &[("PKG", pkg)])));
-    f.push((format!("app/src/test/java/{}/FormattersTest.kt", spec.package_path()), fill(FORMATTERS_TEST, &[("PKG", pkg)])));
-    f.push((format!("app/src/androidTest/java/{}/PersistenceTest.kt", spec.package_path()), persistence_test(spec)));
+    if spec.tech.unit_tests {
+        f.push((format!("app/src/test/java/{}/FormattersTest.kt", spec.package_path()), fill(FORMATTERS_TEST, &[("PKG", pkg)])));
+    }
+    if spec.tech.ui_tests {
+        f.push((format!("app/src/androidTest/java/{}/PersistenceTest.kt", spec.package_path()), persistence_test(spec)));
+        f.push((format!("app/src/androidTest/java/{}/AppUiTest.kt", spec.package_path()), ui_test(spec)));
+    }
     f.push((".las/spec.json".into(), serde_json::to_string_pretty(spec).unwrap()));
     f.push(("README.md".into(), project_readme(spec)));
     Generated { files: f }
@@ -138,6 +146,24 @@ pub fn write_project(dir: &Path, spec: &AppSpec, sdk_dir: &Path, wrapper_templat
                 }
             }
         }
+    }
+    // Remove generated files that the configuration no longer asks for (e.g. tests turned off).
+    let generated_now: std::collections::HashSet<String> = written.iter().cloned().collect();
+    let pkg_path = spec.package_path();
+    let mut stale: Vec<PathBuf> = vec![];
+    for (folder, file_suffix) in [(format!("app/src/test/java/{pkg_path}"), "Test.kt"), (format!("app/src/androidTest/java/{pkg_path}"), "Test.kt"),
+        (format!("{}/ui/viewmodel", src_root(spec)), "ViewModel.kt")] {
+        if let Ok(rd) = std::fs::read_dir(dir.join(&folder)) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                let ours = if file_suffix == "Test.kt" { ["FormattersTest.kt", "PersistenceTest.kt", "AppUiTest.kt"].contains(&n.as_str()) } else { n.ends_with(file_suffix) };
+                if ours && !generated_now.contains(&format!("{folder}/{n}")) { stale.push(e.path()); }
+            }
+        }
+    }
+    for p in stale { let _ = std::fs::remove_file(&p); }
+    for folder in [format!("app/src/test/java/{pkg_path}"), format!("app/src/androidTest/java/{pkg_path}"), format!("{}/ui/viewmodel", src_root(spec))] {
+        let _ = std::fs::remove_dir(dir.join(&folder)); // only removes the folder when it is empty
     }
     if let Some(png) = &spec.custom_icon_png {
         let png_dst = dir.join("app/src/main/res/drawable/ic_launcher_custom.png");
@@ -296,13 +322,18 @@ dependencies {{
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.navigation:navigation-compose:{nav}")
-    debugImplementation("androidx.compose.ui:ui-tooling")
+{extra}    debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:{junit}")
     androidTestImplementation("androidx.test.ext:junit:{tx}")
     androidTestImplementation("androidx.test:runner:{trun}")
     androidTestImplementation("androidx.test:core:{tcore}")
-}}
-"#, tx = v::ANDROIDX_TEST_EXT_JUNIT, trun = v::ANDROIDX_TEST_RUNNER, tcore = v::ANDROIDX_TEST_CORE, pkg = spec.package, compile = v::COMPILE_SDK, min = spec.min_sdk, target = spec.target_sdk, jvm = v::JVM_TARGET,
+{uitest}}}
+"#, extra = if spec.tech.architecture == "mvvm" {
+            format!("    implementation(\"androidx.lifecycle:lifecycle-viewmodel-compose:{}\")\n", v::LIFECYCLE)
+        } else { String::new() },
+        uitest = if spec.tech.ui_tests {
+            "    androidTestImplementation(composeBom)\n    androidTestImplementation(\"androidx.compose.ui:ui-test-junit4\")\n    debugImplementation(\"androidx.compose.ui:ui-test-manifest\")\n".to_string()
+        } else { String::new() }, tx = v::ANDROIDX_TEST_EXT_JUNIT, trun = v::ANDROIDX_TEST_RUNNER, tcore = v::ANDROIDX_TEST_CORE, pkg = spec.package, compile = v::COMPILE_SDK, min = spec.min_sdk, target = spec.target_sdk, jvm = v::JVM_TARGET,
         bom = v::COMPOSE_BOM, core = v::CORE_KTX, lifecycle = v::LIFECYCLE, activity = v::ACTIVITY_COMPOSE,
         nav = v::NAVIGATION_COMPOSE, junit = v::JUNIT)
 }
@@ -589,7 +620,13 @@ data class {name}(
 
 fn repository(spec: &AppSpec, e: &Entity) -> String {
     let file = format!("{}.json", lower_camel(&e.name));
-    fill(REPOSITORY, &[("PKG", &spec.package), ("E", &e.name), ("FILE", &file)])
+    let persist = if spec.tech.storage == "none" { "false" } else { "true" };
+    let doc = if spec.tech.storage == "none" {
+        "Keeps {{E}} items in memory only (configuration: no database), so they are gone when the app closes."
+    } else {
+        "Stores {{E}} items in a JSON file in the app's private storage, so they survive app restarts."
+    };
+    fill(&REPOSITORY.replace("{{DOC}}", doc), &[("PKG", &spec.package), ("E", &e.name), ("FILE", &file), ("PERSIST", persist)])
 }
 
 const REPOSITORY: &str = r#"package {{PKG}}.data
@@ -603,11 +640,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 
 /**
- * Stores {{E}} items in a JSON file in the app's private storage, so they survive app restarts.
+ * {{DOC}}
  * Observe [items] from Compose with `val list by AppData.<name>.items.collectAsState()`.
  */
 class {{E}}Repository(context: Context) {
     private val file = File(context.filesDir, "{{FILE}}")
+    /** false when the app is configured without a database: nothing is written to the phone. */
+    private val persistent = {{PERSIST}}
     private val _items = MutableStateFlow(load())
     val items: StateFlow<List<{{E}}>> = _items.asStateFlow()
 
@@ -643,7 +682,7 @@ class {{E}}Repository(context: Context) {
     private fun nextId(): Long = (_items.value.maxOfOrNull { it.id } ?: 0L) + 1L
 
     private fun load(): List<{{E}}> = try {
-        if (!file.exists()) emptyList() else {
+        if (!persistent || !file.exists()) emptyList() else {
             val array = JSONArray(file.readText())
             (0 until array.length()).map { {{E}}.fromJson(array.getJSONObject(it)) }
         }
@@ -654,6 +693,7 @@ class {{E}}Repository(context: Context) {
     @Synchronized
     private fun save(list: List<{{E}}>) {
         _items.value = list
+        if (!persistent) return
         val array = JSONArray()
         list.forEach { array.put(it.toJson()) }
         val tmp = File(file.parentFile, file.name + ".tmp")
@@ -697,8 +737,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -706,9 +751,16 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -763,7 +815,17 @@ private data class BottomItem(val route: String, val label: String, val icon: Im
 private val bottomItems = listOf(
 {{BOTTOM}})
 
-private const val NAV_STYLE = "{{NAVSTYLE}}"
+/** Navigation style chosen in the configuration: bottom, drawer, tabs, rail or none. */
+const val NAV_STYLE = "{{NAVSTYLE}}"
+
+/** Opens the navigation drawer (null when the app has no drawer or the screen is not a main screen). */
+val LocalOpenDrawer = compositionLocalOf<(() -> Unit)?> { null }
+
+/** The main screens shown as tabs under the top bar (only when the app uses tabs). */
+class TopTabs(val items: List<Pair<String, ImageVector>>, val selected: Int, val onSelect: (Int) -> Unit)
+
+/** Tabs for the current screen (null when the app does not use tabs or the screen is not a main screen). */
+val LocalTopTabs = compositionLocalOf<TopTabs?> { null }
 
 @Composable
 fun AppRoot() {
@@ -785,6 +847,42 @@ fun AppRoot() {
     } else {
         Modifier.background(MaterialTheme.colorScheme.background)
     }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val openDrawer: (() -> Unit)? = if (showNav && NAV_STYLE == "drawer") {
+        { scope.launch { drawerState.open() }; Unit }
+    } else null
+    val topTabs: TopTabs? = if (showNav && NAV_STYLE == "tabs") {
+        TopTabs(
+            items = bottomItems.map { it.label to it.icon },
+            selected = bottomItems.indexOfFirst { it.route == current }.coerceAtLeast(0),
+            onSelect = { i -> nav.openTop(bottomItems[i].route) },
+        )
+    } else null
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = openDrawer != null,
+        drawerContent = {
+            if (NAV_STYLE == "drawer") {
+                ModalDrawerSheet {
+                    Spacer(Modifier.height(12.dp))
+                    bottomItems.forEach { item ->
+                        NavigationDrawerItem(
+                            label = { Text(item.label) },
+                            icon = { Icon(item.icon, contentDescription = null) },
+                            selected = current == item.route,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                nav.openTop(item.route)
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        )
+                    }
+                }
+            }
+        },
+    ) {
+    CompositionLocalProvider(LocalOpenDrawer provides openDrawer, LocalTopTabs provides topTabs) {
     Box(modifier = Modifier.fillMaxSize().then(background)) {
         Scaffold(
             containerColor = Color.Transparent,
@@ -826,6 +924,8 @@ fun AppRoot() {
 {{DESTS}}                }
             }
         }
+    }
+    }
     }
 }
 "#;
@@ -971,6 +1071,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -993,6 +1094,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import {{PKG}}.navigation.AppNavigator
+import {{PKG}}.navigation.LocalOpenDrawer
+import {{PKG}}.navigation.LocalTopTabs
 import {{PKG}}.ui.theme.AppTokens
 
 /**
@@ -1012,15 +1115,20 @@ fun AppScreen(
     val barColors = TopAppBarDefaults.topAppBarColors(
         containerColor = if (AppTokens.GradientBackground) Color.Transparent else MaterialTheme.colorScheme.background,
     )
+    val openDrawer = LocalOpenDrawer.current
+    val topTabs = LocalTopTabs.current
     val navigationIcon: @Composable () -> Unit = {
         if (showBack) {
             IconButton(onClick = { nav.back() }) { Icon(Icons.Filled.ArrowBack, contentDescription = "Back") }
+        } else if (openDrawer != null) {
+            IconButton(onClick = openDrawer) { Icon(Icons.Filled.Menu, contentDescription = "Menu") }
         }
     }
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         topBar = {
+          Column {
             if (AppTokens.LargeTitles && !showBack) {
                 LargeTopAppBar(title = { Text(title) }, navigationIcon = navigationIcon, actions = actions, colors = barColors)
             } else {
@@ -1031,6 +1139,19 @@ fun AppScreen(
                     colors = barColors,
                 )
             }
+            if (!showBack && topTabs != null) {
+                TabRow(selectedTabIndex = topTabs.selected, containerColor = MaterialTheme.colorScheme.surface.copy(alpha = AppTokens.SurfaceAlpha)) {
+                    topTabs.items.forEachIndexed { i, (label, icon) ->
+                        Tab(
+                            selected = i == topTabs.selected,
+                            onClick = { topTabs.onSelect(i) },
+                            text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            icon = { Icon(icon, contentDescription = null) },
+                        )
+                    }
+                }
+            }
+          }
         },
         floatingActionButton = floatingActionButton,
         content = content,
@@ -1341,6 +1462,108 @@ object Formatters {
 
 /// Instrumented test: data written by a repository must still be there for a new repository instance
 /// (exactly what happens when the app is closed and opened again). Runs on a device/emulator.
+/// MVVM: one ViewModel per entity. Screens get it with `viewModel()` and never touch the repository directly.
+/// List state (search, filters, sort) lives in the ViewModel, so it survives rotation.
+fn view_model(spec: &AppSpec, e: &Entity) -> String {
+    let pkg = &spec.package;
+    let repo = repo_property(&e.name);
+    format!(r#"package {pkg}.ui.viewmodel
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import {pkg}.data.AppData
+import {pkg}.data.model.{e}
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * ViewModel for {e} screens (MVVM). Screens read [items] and call the actions below; the data itself is kept
+ * by the repository. Get it in a screen with `val vm: {e}ViewModel = viewModel()`.
+ */
+class {e}ViewModel : ViewModel() {{
+    private val repository = AppData.{repo}
+
+    val items: StateFlow<List<{e}>> = repository.items
+
+    /** Screen state that survives rotation. */
+    var query by mutableStateOf("")
+    var filter by mutableStateOf("All")
+    var choice by mutableStateOf("All")
+    var sort by mutableStateOf("Newest")
+
+    fun all(): List<{e}> = repository.all()
+    fun get(id: Long): {e}? = repository.get(id)
+    fun add(item: {e}): {e} = repository.add(item)
+    fun update(item: {e}) = repository.update(item)
+    fun upsert(item: {e}): {e} = repository.upsert(item)
+    fun delete(id: Long) = repository.delete(id)
+}}
+"#, e = e.name)
+}
+
+/// A real UI test: starts the app, and opens every main screen through the configured navigation
+/// (bottom bar, drawer, tabs or rail), checking that it becomes the selected one.
+fn ui_test(spec: &AppSpec) -> String {
+    let pkg = &spec.package;
+    let main = spec.bottom_nav();
+    let starts_on_main = main.iter().any(|s| s.id == spec.start_screen) && spec.design.navigation != "none";
+    let labels: Vec<String> = if starts_on_main { main.iter().map(|s| kt_string(&s.title)).collect() } else { vec![] };
+    format!(r#"package {pkg}
+
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import {pkg}.navigation.NAV_STYLE
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Generated by Local Android Studio: the app starts and every main screen can be opened. */
+@RunWith(AndroidJUnit4::class)
+class AppUiTest {{
+    @get:Rule
+    val rule = createAndroidComposeRule<MainActivity>()
+
+    /** Main screens in the navigation ({nav}); empty when the app starts on a sign-in screen. */
+    private val mainScreens = listOf<String>({labels})
+
+    @Test
+    fun appStarts() {{
+        rule.onRoot().assertExists()
+    }}
+
+    @Test
+    fun everyMainScreenCanBeOpened() {{
+        for (label in mainScreens) {{
+            openMenuIfDrawer()
+            rule.onAllNodes(hasText(label) and hasClickAction()).onFirst().performClick()
+            rule.waitForIdle()
+            openMenuIfDrawer()
+            rule.onAllNodes(hasText(label) and isSelected()).onFirst().assertExists()
+            if (NAV_STYLE == "drawer") {{
+                rule.onAllNodes(hasText(label) and hasClickAction()).onFirst().performClick()
+                rule.waitForIdle()
+            }}
+        }}
+    }}
+
+    private fun openMenuIfDrawer() {{
+        if (NAV_STYLE == "drawer") {{
+            rule.onNodeWithContentDescription("Menu").performClick()
+            rule.waitForIdle()
+        }}
+    }}
+}}
+"#, nav = spec.design.navigation, labels = labels.join(", "))
+}
+
 fn persistence_test(spec: &AppSpec) -> String {
     let pkg = &spec.package;
     let mut tests = String::new();
@@ -1348,6 +1571,19 @@ fn persistence_test(spec: &AppSpec) -> String {
     for e in &spec.entities {
         imports.push_str(&format!("import {pkg}.data.{0}Repository\nimport {pkg}.data.model.{0}\n", e.name));
         let args: Vec<String> = e.fields.iter().filter(|f| f.ty == "String").map(|f| format!("{} = \"persist-test\"", f.name)).collect();
+        if spec.tech.storage == "none" {
+            // configuration "no database": prove that nothing is written to the phone
+            tests.push_str(&format!(r#"
+    @Test
+    fun {lower}IsNotStored() {{
+        val first = {e}Repository(context)
+        val saved = first.add({e}({args}))
+        first.awaitWrites()
+        assertNull({e}Repository(context).get(saved.id))
+    }}
+"#, lower = crate::android::spec::lower_camel(&e.name), e = e.name, args = args.join(", ")));
+            continue;
+        }
         tests.push_str(&format!(r#"
     @Test
     fun {lower}SurvivesRestart() {{
@@ -1430,7 +1666,24 @@ pub fn contract(spec: &AppSpec) -> String {
     c.push_str("NAVIGATION (package navigation):\n  Routes constants: ");
     c.push_str(&spec.screens.iter().map(|s| format!("Routes.{}", s.id)).collect::<Vec<_>>().join(", "));
     c.push_str(", Routes.Home\n  nav.open(Routes.X)            // open a screen\n  nav.open(Routes.X, item.id)   // open a screen for an item (it receives itemId)\n  nav.openTop(Routes.X)         // switch tab\n  nav.replaceAll(Routes.X)      // clear back stack (after login/logout)\n  nav.back()\n\n");
-    c.push_str("DATA (package data, everything persists on the device):\n");
+    // Configuration chosen in the App Configuration Studio. These are rules, checked after generation.
+    c.push_str(&format!("CONFIGURATION (chosen by the user — you MUST follow it): {}\n", crate::android::techconfig::describe(&spec.tech)));
+    c.push_str("  Kotlin + Jetpack Compose only (no XML layouts, no Java).\n");
+    if spec.tech.architecture == "mvvm" {
+        c.push_str("  Architecture MVVM: in every list, form and detail screen of an entity get its ViewModel with\n    val vm: <Entity>ViewModel = viewModel()\n  and use vm.items / vm.get / vm.add / vm.update / vm.upsert / vm.delete instead of AppData.<name>.\n  List state lives in the ViewModel: var query by vm::query, var filter by vm::filter, var choice by vm::choice, var sort by vm::sort.\n  Never call AppData.<name> of that entity in those screens.\n");
+    } else {
+        c.push_str("  Architecture simple: screens use the repositories in AppData directly. Do not create ViewModels.\n");
+    }
+    if spec.tech.storage == "none" {
+        c.push_str("  Storage: none — data is kept in memory only. Do not write files or databases, and do not tell the user data is saved.\n");
+    } else {
+        c.push_str("  Storage: local JSON files through the repositories below. Do not add Room, SQLite or other storage.\n");
+    }
+    if !spec.tech.dark_mode {
+        c.push_str("  Dark mode is off: do not offer a theme switch.\n");
+    }
+    c.push_str("  The main navigation (bottom bar, drawer, tabs or rail) is provided by the app frame: never draw your own navigation bar, drawer or tab row.\n\n");
+    c.push_str(if spec.tech.storage == "none" { "DATA (package data, kept in memory while the app runs):\n" } else { "DATA (package data, everything persists on the device):\n" });
     for e in &spec.entities {
         let fields: Vec<String> = e.fields.iter().map(|f| match f.ty.as_str() {
             "Choice" => format!("{}: String /* one of {} */", f.name, f.options.iter().map(|o| kt_string(o)).collect::<Vec<_>>().join(", ")),

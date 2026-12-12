@@ -186,7 +186,11 @@ impl Engine {
         let choices = serde_json::to_string_pretty(&json!({
             "name": cfg.name, "package": cfg.package, "description": cfg.description, "theme_mode": cfg.theme_mode,
             "primary_color": cfg.primary_color, "secondary_color": cfg.secondary_color, "design_style": cfg.design_style,
-            "orientation": cfg.orientation, "min_sdk": cfg.min_sdk,
+            "orientation": cfg.orientation, "min_sdk": cfg.tech.as_ref().map(|t| t.min_sdk).unwrap_or(cfg.min_sdk),
+            "technical_configuration": cfg.tech.as_ref().map(|t| format!("{} — the app can only use what this configuration offers{}",
+                crate::android::techconfig::describe(t),
+                if t.storage == "none" { "; nothing is saved when the app closes" } else { "" })),
+            "main_screens_navigation": cfg.tech.as_ref().map(|t| t.navigation.clone()),
         }))?;
         let raw = self.ask_json(&ai, "specification", vec![
             Message::system(prompts::spec_system()),
@@ -350,6 +354,40 @@ impl Engine {
 
         // ---- project checks before building (+ one repair round for likely crash patterns)
         self.stage("validation", "running", "Checking navigation, resources, manifest and common crash patterns");
+        // The chosen configuration is a rule, not a hint: screens that ignore it are repaired (one AI attempt)
+        // or replaced by the baseline screen, which always follows the configuration.
+        let mut by_file: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for (file, reason) in project_check::config_violations(dir, spec) { by_file.entry(file).or_default().push(reason); }
+        for (file, reasons) in by_file {
+            self.check_cancel()?;
+            let id = file.rsplit('/').next().unwrap_or("").trim_end_matches("Screen.kt").to_string();
+            let Some(screen) = spec.screen(&id) else { continue };
+            let Ok(path) = inside(dir, &file) else { continue };
+            let current = std::fs::read_to_string(&path).unwrap_or_default();
+            self.explain("validation", "running", format!("{} doesn't follow your configuration yet ({}). I'm correcting it.", crate::explain::area(&file, Some(spec)), reasons.join("; ")));
+            let mut fixed = false;
+            if let Some(ai) = ai.as_ref() {
+                let msgs = vec![Message::system(prompts::FIX_SYSTEM), Message::user(prompts::fix_user(&file,
+                    &format!("The code compiles but breaks the app's CONFIGURATION rules (see the contract):\n- {}\nRewrite the screen so it follows the configuration. Keep every feature.", reasons.join("\n- ")),
+                    &current, &contract(spec)))];
+                if let Ok(answer) = self.ask(ai, "validation", msgs, false).await {
+                    let r = check_screen(spec, screen, &extract_code(&answer, "kotlin"));
+                    if r.problems.is_empty() && repair::guard(&current, &r.code).is_ok() {
+                        safe_write(&path, r.code.as_bytes())?;
+                        fixed = !project_check::config_violations(dir, spec).iter().any(|(f, _)| f == &file);
+                        if !fixed { safe_write(&path, current.as_bytes())?; }
+                    }
+                }
+            }
+            if !fixed {
+                safe_write(&path, crate::android::generic::baseline_screen(spec, screen).as_bytes())?;
+            }
+            rlog.add(repair::RepairEntry { attempt: 0, file: file.clone(), area: crate::explain::area(&file, Some(spec)), errors: reasons.len(),
+                causes: vec!["configuration".into()], action: if fixed { "fixed".into() } else { "fallback".into() },
+                detail: format!("configuration enforced: {}", reasons.join("; ")),
+                plain: if fixed { format!("Made {} follow your configuration.", crate::explain::area(&file, Some(spec))) }
+                       else { format!("Replaced {} with the standard version that follows your configuration.", crate::explain::area(&file, Some(spec))) } });
+        }
         let mut pre = project_check::check_project(dir, spec);
         if let Some(ai) = ai.as_ref() {
             let mut risky: std::collections::BTreeMap<String, Vec<project_check::Risk>> = Default::default();

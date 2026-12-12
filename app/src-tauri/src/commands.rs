@@ -209,6 +209,53 @@ pub fn model_stats(state: State<AppState>) -> AppResult<Value> {
     Ok(json!({"real_builds": state.db.model_stats()?, "benchmarks": state.db.benchmarks()?}))
 }
 
+// ---- App Configuration Studio
+
+/// Everything the studio needs to render: categories with options (status, pros, cons), built-in profiles,
+/// supported minimum SDK range.
+#[tauri::command]
+pub fn tech_catalog() -> Value {
+    use crate::android::techconfig as tc;
+    json!({
+        "categories": tc::catalog(),
+        "min_sdk_range": [tc::MIN_SDK_RANGE.0, tc::MIN_SDK_RANGE.1],
+        "recommended": tc::TechConfig::default(),
+        "builtin_profiles": tc::builtin_profiles().into_iter().map(|(n, d, c)| json!({"id": format!("builtin:{n}"), "name": n, "description": d, "config": c, "builtin": true})).collect::<Vec<_>>(),
+    })
+}
+
+/// Check a configuration: errors (block generation), warnings and info.
+#[tauri::command]
+pub fn tech_check(config: crate::android::techconfig::TechConfig, main_screens: usize, target_sdk: u32) -> Value {
+    let issues = crate::android::techconfig::check(&config, main_screens, target_sdk);
+    json!({"issues": issues, "ok": !crate::android::techconfig::has_errors(&issues), "summary": crate::android::techconfig::describe(&config)})
+}
+
+/// The configuration Beginner Mode chooses, with the reasons.
+#[tauri::command]
+pub fn tech_beginner(main_screens: usize) -> Value {
+    let (c, why) = crate::android::techconfig::beginner(main_screens);
+    json!({"config": c, "reasons": why})
+}
+
+#[tauri::command]
+pub fn tech_profiles(state: State<AppState>) -> AppResult<Vec<Value>> { state.db.profiles() }
+
+#[tauri::command]
+pub fn tech_profile_save(state: State<AppState>, name: String, description: String, config: crate::android::techconfig::TechConfig) -> AppResult<String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 60 { return Err(AppError::msg("Give the profile a name (at most 60 characters).")); }
+    if name.to_lowercase().starts_with("builtin:") { return Err(AppError::msg("That name is reserved.")); }
+    let issues = crate::android::techconfig::check(&config, 0, crate::android::versions::TARGET_SDK);
+    if crate::android::techconfig::has_errors(&issues) {
+        return Err(AppError::msg(format!("This configuration can't be saved: {}", issues.iter().filter(|i| i.level == "error").map(|i| i.message.as_str()).collect::<Vec<_>>().join(" "))));
+    }
+    state.db.save_profile(name, description.trim(), &serde_json::to_value(&config).unwrap_or_default())
+}
+
+#[tauri::command]
+pub fn tech_profile_delete(state: State<AppState>, id: String) -> AppResult<()> { state.db.delete_profile(&id) }
+
 /// Run the benchmark for a model in the background (result: BenchmarkResult).
 #[tauri::command]
 pub fn benchmark_start(state: State<AppState>, app: AppHandle, model: String, with_build: bool) -> AppResult<String> {
@@ -370,8 +417,14 @@ pub fn template_spec(id: String, name: String, package: String) -> AppResult<App
 }
 
 #[tauri::command]
-pub fn create_from_template(state: State<AppState>, app: AppHandle, id: String, name: String, package: String) -> AppResult<String> {
-    let spec = templates::spec(&id, &name, &package).ok_or_else(|| AppError::msg("Unknown template"))?;
+pub fn create_from_template(state: State<AppState>, app: AppHandle, id: String, name: String, package: String, tech: Option<crate::android::techconfig::TechConfig>) -> AppResult<String> {
+    if let Some(t) = &tech {
+        let issues = crate::android::techconfig::check(t, 0, crate::android::versions::TARGET_SDK);
+        if crate::android::techconfig::has_errors(&issues) {
+            return Err(AppError::msg(issues.iter().filter(|i| i.level == "error").map(|i| i.message.clone()).collect::<Vec<_>>().join(" ")));
+        }
+    }
+    let spec = templates::spec_with(&id, &name, &package, tech).ok_or_else(|| AppError::msg("Unknown template"))?;
     let prompt = format!("Template: {}", spec.name);
     Ok(spawn_job(&state, &app, move |eng| async move { eng.generate(spec, &prompt, None, false, "debug").await }))
 }

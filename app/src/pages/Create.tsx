@@ -4,12 +4,17 @@ import { ArrowLeft, ChevronDown, ChevronRight, HelpCircle, Image, Plus, Rocket, 
 import { api, errorText } from "../lib/api";
 import { ANDROID_VERSIONS, slugPackage } from "../lib/format";
 import { useJob } from "../lib/useJob";
-import type { AppSpec, DesignStyle, DesignTokens, Entity, Screen, Settings, SpecProposal, UserConfig } from "../lib/types";
+import type { AppSpec, DesignStyle, DesignTokens, Entity, Screen, Settings, SpecProposal, TechConfig, UserConfig } from "../lib/types";
 import type { Nav } from "../App";
 import { StyleCards } from "../components/StyleCards";
 import { BuildProgress } from "../components/Pipeline";
 import { PhoneMockup } from "../components/PhoneMockup";
 import { useToast } from "../components/ui";
+import ConfigStudio from "../components/ConfigStudio";
+
+/** Studio design choice <-> design style id. */
+const studioDesign = (style: string) => style === "material3" ? "material3" : style === "minimalist" ? "minimalist" : style === "modern_saas" ? "modern" : "custom";
+const styleForDesign: Record<string, string> = { material3: "material3", minimalist: "minimalist", modern: "modern_saas" };
 
 const EXAMPLE = "Build a modern expense tracking app with a dashboard, transaction history, charts, categories, budgets and settings.";
 const KINDS: [string, string][] = [["dashboard", "Overview / home"], ["list", "List of items"], ["form", "Add / edit form"], ["detail", "Item details"],
@@ -47,6 +52,8 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
   const [proposal, setProposal] = useState<SpecProposal | null>(initialSpec ? { spec: initialSpec, notes: [], questions: [], analysis: null } : null);
   const [answers, setAnswers] = useState("");
   const [buildType, setBuildType] = useState("debug");
+  const [tech, setTech] = useState<TechConfig | null>(null);
+  const [techOk, setTechOk] = useState(true);
   const specState = useJob(specJob);
   const genState = useJob(genJob);
 
@@ -55,7 +62,12 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
   useEffect(() => {
     const st = styles.find((s) => s.id === cfg.design_style);
     if (st) setTokens({ ...st.tokens });
+    setTech((t) => t && t.design !== studioDesign(cfg.design_style) ? { ...t, design: studioDesign(cfg.design_style) } : t);
   }, [cfg.design_style, styles]);
+  const changeTech = (t: TechConfig) => {
+    if (styleForDesign[t.design] && styleForDesign[t.design] !== cfg.design_style) setCfg((c) => ({ ...c, design_style: styleForDesign[t.design] }));
+    setTech(t.design === "custom" || styleForDesign[t.design] ? t : { ...t, design: studioDesign(cfg.design_style) });
+  };
 
   // spec job finished
   useEffect(() => {
@@ -77,7 +89,10 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
     if (!settings?.model) { toast("Select an AI model first (AI Models).", "err"); return; }
     try {
       setProposal(null);
-      const config: UserConfig = { ...cfg, design: customize ? tokens : null, package: cfg.package || (cfg.name ? slugPackage(cfg.name) : "") };
+      if (!techOk) { toast("The configuration has errors — see App Configuration Studio.", "err"); return; }
+      const t = tech ? { ...tech, design: studioDesign(cfg.design_style) } : null;
+      const designTokens = customize && tokens ? { ...tokens, ...(t ? { navigation: t.navigation as any } : {}) } : null;
+      const config: UserConfig = { ...cfg, min_sdk: t?.min_sdk ?? cfg.min_sdk, design: designTokens, tech: t, package: cfg.package || (cfg.name ? slugPackage(cfg.name) : "") };
       const p = extra ? `${prompt}\n\nAnswers to your questions:\n${extra}` : prompt;
       setSpecJob(await api.startSpec(p, config));
       setStep("spec");
@@ -144,7 +159,7 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
           <button className="btn ghost sm" onClick={() => setPrompt(EXAMPLE)}><Sparkles />Use an example</button>
           <span className="hint">Mention screens, data to store, login, charts, colors, dark theme… The AI asks only when something essential is missing.</span>
           <span className="grow" />
-          <button className="btn primary lg" disabled={prompt.trim().length < 10} onClick={() => startSpec()}><Wand2 />Plan my app</button>
+          <button className="btn primary lg" disabled={prompt.trim().length < 10 || !techOk} title={!techOk ? "Fix the configuration errors first" : ""} onClick={() => startSpec()}><Wand2 />Plan my app</button>
         </div>
 
         <Section title="Design style" open>
@@ -158,7 +173,6 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
               <div className="field"><label>Text size: {Math.round(tokens.font_scale * 100)}%</label><input type="range" min={80} max={140} value={Math.round(tokens.font_scale * 100)} onChange={(e) => setTokens({ ...tokens, font_scale: +e.target.value / 100 })} /></div>
               <div className="field"><label>Buttons</label><select className="select" value={tokens.button_style} onChange={(e) => setTokens({ ...tokens, button_style: e.target.value as any })}>{["filled", "tonal", "outlined"].map((x) => <option key={x}>{x}</option>)}</select></div>
               <div className="field"><label>Cards</label><select className="select" value={tokens.card_style} onChange={(e) => setTokens({ ...tokens, card_style: e.target.value as any })}>{["elevated", "outlined", "filled", "glass", "soft"].map((x) => <option key={x}>{x}</option>)}</select></div>
-              <div className="field"><label>Navigation</label><select className="select" value={tokens.navigation} onChange={(e) => setTokens({ ...tokens, navigation: e.target.value as any })}>{["bottom", "rail", "none"].map((x) => <option key={x}>{x}</option>)}</select></div>
               <div className="field"><label>Typography</label><select className="select" value={tokens.font_family} onChange={(e) => setTokens({ ...tokens, font_family: e.target.value as any })}>{["sans", "serif", "mono"].map((x) => <option key={x}>{x}</option>)}</select></div>
               <div className="field"><label>Heading weight</label><select className="select" value={tokens.title_weight} onChange={(e) => setTokens({ ...tokens, title_weight: +e.target.value })}>{[400, 500, 600, 700, 800].map((x) => <option key={x}>{x}</option>)}</select></div>
               <div className="field"><label>Icons</label><select className="select" value={tokens.icon_style} onChange={(e) => setTokens({ ...tokens, icon_style: e.target.value })}>{["filled", "outlined", "rounded"].map((x) => <option key={x}>{x}</option>)}</select></div>
@@ -177,7 +191,6 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
                 {cfg.custom_icon_png ? <button className="btn ghost sm" onClick={() => setCfg({ ...cfg, custom_icon_png: null })}>Use generated icon</button> : <span className="hint">or a generated vector icon</span>}</div>
             </div>
             <div className="field" style={{ gridColumn: "1 / -1" }}><label>Description</label><input className="input" placeholder="Short description (optional)" value={cfg.description} onChange={(e) => setCfg({ ...cfg, description: e.target.value })} /></div>
-            <div className="field"><label>Minimum Android version</label><select className="select" value={cfg.min_sdk} onChange={(e) => setCfg({ ...cfg, min_sdk: +e.target.value })}>{ANDROID_VERSIONS.filter(([a]) => a >= 21).map(([a, n]) => <option key={a} value={a}>Android {n} (API {a})</option>)}</select></div>
             <div className="field"><label>Target Android version</label><select className="select" value={cfg.target_sdk} onChange={(e) => setCfg({ ...cfg, target_sdk: +e.target.value })}>{ANDROID_VERSIONS.filter(([a]) => a >= 33).map(([a, n]) => <option key={a} value={a}>Android {n} (API {a})</option>)}</select></div>
             <div className="field"><label>Orientation</label><select className="select" value={cfg.orientation} onChange={(e) => setCfg({ ...cfg, orientation: e.target.value })}><option value="">Automatic</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
             <div className="field"><label>Primary color</label><div className="color"><input type="color" value={cfg.primary_color || "#6750a4"} onChange={(e) => setCfg({ ...cfg, primary_color: e.target.value })} /><span className="mono small">{cfg.primary_color || "from style"}</span>{cfg.primary_color && <button className="btn ghost sm" onClick={() => setCfg({ ...cfg, primary_color: "" })}>reset</button>}</div></div>
@@ -186,15 +199,8 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
           </div>
         </Section>
 
-        <Section title="Development configuration">
-          <div className="row wrap">
-            <span className="badge ok">Kotlin</span><span className="badge ok">Jetpack Compose</span><span className="badge ok">Material Design 3</span>
-            <span className="badge">Gradle Wrapper</span><span className="badge">Navigation Compose</span><span className="badge">Local storage (JSON)</span>
-          </div>
-          <div className="row" style={{ marginTop: 12 }}>
-            <div className="seg"><button className={cfg.ui_mode === "compose" ? "on" : ""} onClick={() => setCfg({ ...cfg, ui_mode: "compose" })}>Jetpack Compose</button><button disabled title="Not available yet" style={{ opacity: .5 }}>XML layouts (planned)</button></div>
-            <span className="hint">XML layout generation is not implemented yet; every app is generated with Compose.</span>
-          </div>
+        <Section title="App Configuration Studio — how your app is built" open>
+          <ConfigStudio value={tech} onChange={changeTech} targetSdk={cfg.target_sdk} onValidity={setTechOk} />
         </Section>
       </div>
     </div>
@@ -312,6 +318,15 @@ function SpecReview({ proposal, setProposal, answers, setAnswers, onAnswer }: {
         <div className="panel">
           <h3>Technical details</h3>
           <div className="small muted">{s.architecture}</div>
+          {s.tech && (
+            <details style={{ marginTop: 10 }}>
+              <summary className="small" style={{ cursor: "pointer" }}>Configuration (now with the real number of main screens: {s.screens.filter((x) => x.in_bottom_nav).length})</summary>
+              <div style={{ marginTop: 10 }}>
+                <ConfigStudio value={s.tech} targetSdk={s.target_sdk} mainScreens={s.screens.filter((x) => x.in_bottom_nav).length}
+                  onChange={(t) => set({ tech: t, min_sdk: t.min_sdk, design: { ...s.design, navigation: t.navigation as any } })} />
+              </div>
+            </details>
+          )}
           <div className="row wrap" style={{ marginTop: 8 }}>
             <span className="badge">minSdk {s.min_sdk}</span><span className="badge">targetSdk {s.target_sdk}</span><span className="badge">start: {s.start_screen}</span>
             {s.permissions.map((p) => <span key={p} className="badge">{p.replace("android.permission.", "")}</span>)}

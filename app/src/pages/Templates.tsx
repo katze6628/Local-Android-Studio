@@ -3,11 +3,12 @@ import { Hammer, Square, Wand2 } from "lucide-react";
 import { api, errorText } from "../lib/api";
 import { slugPackage } from "../lib/format";
 import { useJob } from "../lib/useJob";
-import type { AppSpec, TemplateInfo } from "../lib/types";
+import type { AppSpec, TechConfig, TemplateInfo } from "../lib/types";
 import type { Nav } from "../App";
 import { Modal, Spinner, useToast } from "../components/ui";
 import { BuildProgress } from "../components/Pipeline";
 import { PhoneMockup } from "../components/PhoneMockup";
+import ConfigStudio from "../components/ConfigStudio";
 
 export default function Templates({ nav }: { nav: Nav }) {
   const toast = useToast();
@@ -17,6 +18,8 @@ export default function Templates({ nav }: { nav: Nav }) {
   const [name, setName] = useState("");
   const [pkg, setPkg] = useState("");
   const [job, setJob] = useState<string | null>(null);
+  const [tech, setTech] = useState<TechConfig | null>(null);
+  const [techOk, setTechOk] = useState(true);
   const st = useJob(job);
   useEffect(() => { api.listTemplates().then(setList).catch((e) => toast(errorText(e), "err")); }, []);
   useEffect(() => {
@@ -54,7 +57,7 @@ export default function Templates({ nav }: { nav: Nav }) {
       {sel && (
         <Modal wide title={sel.name} onClose={() => setSel(null)} footer={<>
           <button className="btn" onClick={() => spec && nav({ name: "create", templateSpec: spec })}><Wand2 />Customize the specification first</button>
-          <button className="btn primary" onClick={async () => { try { setJob(await api.createFromTemplate(sel.id, name, pkg)); setSel(null); } catch (e) { toast(errorText(e), "err"); } }}><Hammer />Build APK now</button>
+          <button className="btn primary" disabled={!techOk} onClick={async () => { try { setJob(await api.createFromTemplate(sel.id, name, pkg, tech?.mode === "advanced" ? tech : null)); setSel(null); } catch (e) { toast(errorText(e), "err"); } }}><Hammer />Build APK now</button>
         </>}>
           <div className="grid" style={{ gridTemplateColumns: "minmax(0,1fr) 320px" }}>
             <div className="col">
@@ -62,9 +65,17 @@ export default function Templates({ nav }: { nav: Nav }) {
               <div className="field"><label>App name</label><input className="input" value={name} onChange={(e) => { setName(e.target.value); setPkg(slugPackage(e.target.value)); }} /></div>
               <div className="field"><label>Package name</label><input className="input mono" value={pkg} onChange={(e) => setPkg(e.target.value)} /></div>
               {spec && <div className="small muted">{spec.screens.length} screens · {spec.entities.length} data entities ({spec.entities.map((e) => e.name).join(", ")}) · style {spec.design.style}</div>}
+              <details>
+                <summary style={{ cursor: "pointer" }}>App Configuration Studio{tech ? ` — ${tech.mode === "beginner" ? "recommended settings" : "custom settings"}` : ""}</summary>
+                <div style={{ marginTop: 10 }}>
+                  {/* the template keeps its own design style ("custom") */}
+                  <ConfigStudio value={tech} onChange={(t) => setTech({ ...t, design: "custom" })} onValidity={setTechOk}
+                    mainScreens={spec ? spec.screens.filter((x) => x.in_bottom_nav).length : 0} targetSdk={spec?.target_sdk ?? 35} />
+                </div>
+              </details>
               <p className="small faint">“Customize the specification first” opens the spec review where you can change screens, data and colors; the app is then generated with AI.</p>
             </div>
-            {spec && <PhoneMockup spec={spec} screenId={spec.start_screen} />}
+            {spec && <PhoneMockup spec={tech ? { ...spec, design: { ...spec.design, navigation: tech.navigation as any } } : spec} screenId={spec.start_screen} />}
           </div>
         </Modal>
       )}

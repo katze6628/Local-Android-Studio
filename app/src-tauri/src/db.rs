@@ -64,7 +64,10 @@ impl Db {
                message TEXT NOT NULL DEFAULT '');
              CREATE INDEX IF NOT EXISTS builds_project ON builds(project_id);
              CREATE TABLE IF NOT EXISTS model_benchmarks(
-               id TEXT PRIMARY KEY, model TEXT NOT NULL, provider TEXT NOT NULL, created TEXT NOT NULL, result TEXT NOT NULL);",
+               id TEXT PRIMARY KEY, model TEXT NOT NULL, provider TEXT NOT NULL, created TEXT NOT NULL, result TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS config_profiles(
+               id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '',
+               config TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL);",
         )?;
         // v0.2 columns (added to existing databases without losing data)
         let cols: Vec<String> = c.prepare("PRAGMA table_info(builds)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<_, _>>()?;
@@ -203,6 +206,39 @@ impl Db {
                 "result": serde_json::from_str::<serde_json::Value>(&res).unwrap_or_default()}))
         })?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// Saves (or replaces, by name) a configuration profile of the App Configuration Studio.
+    pub fn save_profile(&self, name: &str, description: &str, config: &serde_json::Value) -> AppResult<String> {
+        let c = self.0.lock().unwrap();
+        let now = chrono::Local::now().to_rfc3339();
+        let existing: Option<String> = c.query_row("SELECT id FROM config_profiles WHERE name = ?1", params![name], |r| r.get(0)).ok();
+        let id = existing.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        c.execute("INSERT INTO config_profiles(id, name, description, config, created, updated) VALUES(?1,?2,?3,?4,?5,?5)
+                   ON CONFLICT(id) DO UPDATE SET description = excluded.description, config = excluded.config, updated = excluded.updated",
+            params![id, name, description, config.to_string(), now])?;
+        Ok(id)
+    }
+
+    pub fn profiles(&self) -> AppResult<Vec<serde_json::Value>> {
+        let c = self.0.lock().unwrap();
+        let mut st = c.prepare("SELECT id, name, description, config, updated FROM config_profiles ORDER BY name COLLATE NOCASE")?;
+        let rows = st.query_map([], |r| {
+            let cfg: String = r.get(3)?;
+            Ok(serde_json::json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "description": r.get::<_, String>(2)?,
+                "config": serde_json::from_str::<serde_json::Value>(&cfg).unwrap_or_default(), "updated": r.get::<_, String>(4)?, "builtin": false}))
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn profile_by_name(&self, name: &str) -> AppResult<Option<serde_json::Value>> {
+        Ok(self.profiles()?.into_iter().find(|p| p["name"].as_str().map(|n| n.eq_ignore_ascii_case(name)).unwrap_or(false)))
+    }
+
+    pub fn delete_profile(&self, id: &str) -> AppResult<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("DELETE FROM config_profiles WHERE id = ?1", params![id])?;
+        Ok(())
     }
 
     pub fn stats(&self) -> AppResult<serde_json::Value> {

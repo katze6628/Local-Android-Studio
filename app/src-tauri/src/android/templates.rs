@@ -140,6 +140,11 @@ pub fn list() -> Vec<TemplateInfo> {
 
 /// Build the spec for a template. `name`/`package` override the defaults.
 pub fn spec(id: &str, name: &str, package: &str) -> Option<AppSpec> {
+    spec_with(id, name, package, None)
+}
+
+/// Template spec with a configuration from the App Configuration Studio (None = recommended).
+pub fn spec_with(id: &str, name: &str, package: &str, tech: Option<crate::android::techconfig::TechConfig>) -> Option<AppSpec> {
     let t = TEMPLATES.iter().find(|t| t.id == id)?;
     let mut raw = (t.spec)();
     raw["description"] = json!(t.description);
@@ -152,6 +157,7 @@ pub fn spec(id: &str, name: &str, package: &str) -> Option<AppSpec> {
         secondary_color: t.secondary.into(),
         theme_mode: t.theme.into(),
         design_style: t.style.into(),
+        tech,
         ..Default::default()
     };
     Some(normalize(&raw, &cfg, t.description).0)

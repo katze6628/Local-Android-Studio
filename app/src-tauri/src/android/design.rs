@@ -100,7 +100,7 @@ impl DesignTokens {
             (&mut self.button_style, &["filled", "tonal", "outlined"][..], "filled"),
             (&mut self.card_style, &["elevated", "outlined", "filled", "glass", "soft"][..], "elevated"),
             (&mut self.font_family, &["sans", "serif", "mono", "rounded"][..], "sans"),
-            (&mut self.navigation, &["bottom", "rail", "none"][..], "bottom"),
+            (&mut self.navigation, &["bottom", "drawer", "tabs", "rail", "none"][..], "bottom"),
             (&mut self.icon_style, &["filled", "outlined", "rounded"][..], "filled"),
         ] {
             if !allowed.contains(&v.as_str()) { *v = d.to_string(); }

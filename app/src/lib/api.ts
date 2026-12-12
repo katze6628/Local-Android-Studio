@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSpec, BenchmarkResult, BuildReport, BuildRow, ModelStat, DesignNode, DesignStyle, Device, ModelInfo, PipelineEvent, ProjectRow,
   ProviderStatus, Recommendation, Settings, SigningPublic, SystemInfo, TemplateInfo, ToolCheck, UserConfig, Version,
+  TechCatalog, TechConfig, TechIssue, TechProfile,
 } from "./types";
 
 export const api = {
@@ -46,7 +47,14 @@ export const api = {
 
   listTemplates: () => invoke<TemplateInfo[]>("list_templates"),
   templateSpec: (id: string, name: string, pkg: string) => invoke<AppSpec>("template_spec", { id, name, package: pkg }),
-  createFromTemplate: (id: string, name: string, pkg: string) => invoke<string>("create_from_template", { id, name, package: pkg }),
+  createFromTemplate: (id: string, name: string, pkg: string, tech: TechConfig | null = null) => invoke<string>("create_from_template", { id, name, package: pkg, tech }),
+
+  techCatalog: () => invoke<TechCatalog>("tech_catalog"),
+  techCheck: (config: TechConfig, mainScreens: number, targetSdk: number) => invoke<{ issues: TechIssue[]; ok: boolean; summary: string }>("tech_check", { config, mainScreens, targetSdk }),
+  techBeginner: (mainScreens: number) => invoke<{ config: TechConfig; reasons: string[] }>("tech_beginner", { mainScreens }),
+  techProfiles: () => invoke<TechProfile[]>("tech_profiles"),
+  techProfileSave: (name: string, description: string, config: TechConfig) => invoke<string>("tech_profile_save", { name, description, config }),
+  techProfileDelete: (id: string) => invoke<void>("tech_profile_delete", { id }),
 
   designerComponents: () => invoke<string[]>("designer_components"),
   designerGet: (id: string, screen: string) => invoke<{ tree: DesignNode; spec: AppSpec; has_design: boolean }>("designer_get", { id, screen }),

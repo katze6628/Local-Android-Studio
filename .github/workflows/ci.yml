@@ -93,6 +93,37 @@ jobs:
           find ~/AndroidProjects/Builds -name '*.apk' -exec cp {} artifacts/ \;
           find ~/AndroidProjects/Builds -name 'build-failed.log' | while read -r f; do cp "$f" "artifacts/$(basename "$(dirname "$f")")-build-failed.log"; done
           if [ ${#fails[@]} -gt 0 ]; then echo "Failed templates: ${fails[*]}"; exit 1; fi
+      - name: Build configuration variants (App Configuration Studio)
+        env: { LAS_QUIET: "1" }
+        run: |
+          BIN=app/src-tauri/target/release/local-android-studio
+          fails=()
+          while IFS='|' read -r tpl name cfg; do
+            echo "::group::$name ($tpl: $cfg)"
+            if $BIN cli template "$tpl" --name "$name" --config "$cfg" > "variant.json"; then
+              # the project must match the chosen configuration (checked by the app itself)
+              if python3 - variant.json <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          checks = {c["name"]: c for c in r.get("project_checks", [])}
+          c = checks.get("Project matches the chosen configuration")
+          print("configuration check:", c)
+          sys.exit(0 if c and c["status"] == "passed" else 1)
+          PY
+              then echo "OK: $name"; else echo "::error::$name does not match its configuration"; fails+=("$name"); fi
+            else
+              echo "::error::$name did not produce a verified APK"; fails+=("$name")
+            fi
+            echo "::endgroup::"
+          done <<'EOF2'
+          todo|Variant MVVM Drawer|Structured (MVVM),min_sdk=26
+          productivity|Variant Tabs Memory|storage=none,navigation=tabs,min_sdk=29,dark_mode=false,design=custom
+          finance|Variant Rail MVVM NoTests|navigation=rail,architecture=mvvm,unit_tests=false,ui_tests=false,design=custom
+          chat|Variant Lightweight|Lightweight tool,design=custom
+          recipes|Variant Drawer Api33|navigation=drawer,design=minimalist,min_sdk=33
+          EOF2
+          find ~/AndroidProjects/Builds -name '*.apk' -exec cp -n {} artifacts/ \;
+          if [ ${#fails[@]} -gt 0 ]; then echo "Failed variants: ${fails[*]}"; exit 1; fi
       - name: Enable KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

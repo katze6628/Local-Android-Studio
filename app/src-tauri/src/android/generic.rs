@@ -40,7 +40,24 @@ import {pkg}.util.*
 }
 
 pub fn file_header(spec: &AppSpec) -> String {
-    format!("package {}.ui.screens\n\n{}\n", spec.package, standard_imports(&spec.package))
+    let mvvm = if spec.tech.architecture == "mvvm" {
+        format!("import androidx.lifecycle.viewmodel.compose.viewModel\nimport {}.ui.viewmodel.*\n", spec.package)
+    } else { String::new() };
+    format!("package {}.ui.screens\n\n{}{mvvm}\n", spec.package, standard_imports(&spec.package))
+}
+
+/// MVVM: entity screens get their ViewModel and use it instead of the repository; list state moves into it.
+fn apply_mvvm(spec: &AppSpec, s: &Screen, body: String) -> String {
+    if spec.tech.architecture != "mvvm" || !matches!(s.kind.as_str(), "list" | "form" | "detail") { return body; }
+    let Some(e) = entity_of(spec, s) else { return body };
+    let repo = repo_property(&e.name);
+    let sig = signature(s);
+    let Some(rest) = body.strip_prefix(&sig) else { return body };
+    let mut rest = rest.replace(&format!("AppData.{repo}."), "vm.");
+    for (var, init) in [("query", "\"\""), ("filter", "\"All\""), ("choice", "\"All\""), ("sort", "\"Newest\"")] {
+        rest = rest.replace(&format!("var {var} by remember {{ mutableStateOf({init}) }}"), &format!("var {var} by vm::{var}"));
+    }
+    format!("{sig}    val vm: {}ViewModel = viewModel()\n{rest}", e.name)
 }
 
 fn title_field(e: &Entity) -> &Field {
@@ -129,7 +146,7 @@ pub fn baseline_screen(spec: &AppSpec, s: &Screen) -> String {
         "register" => register(spec, s),
         _ => custom(spec, s),
     };
-    format!("{}{}", file_header(spec), body)
+    format!("{}{}", file_header(spec), apply_mvvm(spec, s, body))
 }
 
 fn entity_of<'a>(spec: &'a AppSpec, s: &Screen) -> Option<&'a Entity> {
@@ -430,7 +447,9 @@ fn settings(spec: &AppSpec, s: &Screen) -> String {
     if spec.has_auth() {
         o.push_str("            SectionHeader(\"Account\")\n            AppCard {\n                Text(AppData.auth.displayName(user), style = MaterialTheme.typography.titleMedium)\n                Text(user ?: \"\", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n                Spacer(Modifier.height(AppTokens.SpacingSmall))\n                AppButton(text = \"Sign out\", icon = Icons.Filled.ExitToApp, onClick = {\n                    AppData.auth.logout()\n                    nav.replaceAll(Routes.Start)\n                })\n            }\n");
     }
-    o.push_str("            SectionHeader(\"Appearance\")\n            AppCard {\n                listOf(\"system\" to \"Follow system\", \"light\" to \"Light\", \"dark\" to \"Dark\").forEach { (mode, label) ->\n                    Row(\n                        modifier = Modifier.fillMaxWidth().clickable { AppData.settings.setThemeMode(mode) }.padding(vertical = 4.dp),\n                        verticalAlignment = Alignment.CenterVertically,\n                    ) {\n                        RadioButton(selected = themeMode == mode, onClick = { AppData.settings.setThemeMode(mode) })\n                        Text(label, style = MaterialTheme.typography.bodyLarge)\n                    }\n                }\n            }\n");
+    if spec.tech.dark_mode {
+        o.push_str("            SectionHeader(\"Appearance\")\n            AppCard {\n                listOf(\"system\" to \"Follow system\", \"light\" to \"Light\", \"dark\" to \"Dark\").forEach { (mode, label) ->\n                    Row(\n                        modifier = Modifier.fillMaxWidth().clickable { AppData.settings.setThemeMode(mode) }.padding(vertical = 4.dp),\n                        verticalAlignment = Alignment.CenterVertically,\n                    ) {\n                        RadioButton(selected = themeMode == mode, onClick = { AppData.settings.setThemeMode(mode) })\n                        Text(label, style = MaterialTheme.typography.bodyLarge)\n                    }\n                }\n            }\n");
+    }
     o.push_str("            SectionHeader(\"Notifications\")\n            AppCard {\n                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {\n                    Text(\"Reminders\", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)\n                    Switch(checked = notifications, onCheckedChange = { AppData.settings.setNotifications(it) })\n                }\n            }\n");
     if !spec.entities.is_empty() {
         o.push_str("            SectionHeader(\"Data\")\n            AppCard {\n");

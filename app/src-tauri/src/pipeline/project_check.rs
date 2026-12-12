@@ -153,6 +153,9 @@ pub fn check_project(dir: &Path, spec: &AppSpec) -> ProjectReport {
     r.checks.push(if mf.is_empty() { ck("Manifest and package name are complete", "passed", spec.package.clone()) }
         else { ck("Manifest and package name are complete", "failed", mf.join(", ")) });
 
+    // ---- configuration (App Configuration Studio)
+    r.checks.push(config_check(dir, spec));
+
     // ---- runtime risks
     let uses_internet = spec.permissions.iter().any(|p| p.ends_with("INTERNET"));
     for s in &spec.screens {
@@ -164,6 +167,87 @@ pub fn check_project(dir: &Path, spec: &AppSpec) -> ProjectReport {
     r.checks.push(if r.risks.is_empty() { ck("No common crash patterns found in the code", "passed", "static scan, not a device test") }
         else { ck("No common crash patterns found in the code", "warning", format!("{} possible problem(s) — static scan, not a device test", r.risks.len())) });
     r
+}
+
+/// Screens whose code does not follow the chosen configuration (file, reason). Used to repair AI screens
+/// and by `config_check`.
+pub fn config_violations(dir: &Path, spec: &AppSpec) -> Vec<(String, String)> {
+    let mut v = vec![];
+    let t = &spec.tech;
+    for s in &spec.screens {
+        let rel = screen_file(spec, &s.id);
+        let code = crate::android::kotlin_check::strip_strings_and_comments(&read(dir, &rel));
+        if code.is_empty() { continue; }
+        let entity = s.entity.as_deref().and_then(|e| spec.entity(e)).or_else(|| spec.entities.first());
+        if t.architecture == "mvvm" && matches!(s.kind.as_str(), "list" | "form" | "detail") {
+            if let Some(e) = entity {
+                let repo = crate::android::spec::repo_property(&e.name);
+                if !code.contains(&format!("{}ViewModel", e.name)) || !code.contains("viewModel()") {
+                    v.push((rel.clone(), format!("does not use {}ViewModel (MVVM)", e.name)));
+                } else if code.contains(&format!("AppData.{repo}.")) {
+                    v.push((rel.clone(), format!("uses AppData.{repo} directly instead of the ViewModel (MVVM)")));
+                }
+            }
+        }
+        if t.architecture != "mvvm" && Regex::new(r"class\s+\w+\s*(\([^)]*\))?\s*:\s*ViewModel\(").unwrap().is_match(&code) {
+            v.push((rel.clone(), "defines a ViewModel although the architecture is 'simple'".into()));
+        }
+        for (pat, what) in [("NavigationBar(", "its own navigation bar"), ("ModalNavigationDrawer(", "its own drawer"), ("TabRow(", "its own tab row"), ("NavigationRail(", "its own navigation rail")] {
+            if code.contains(pat) { v.push((rel.clone(), format!("draws {what}; the app frame provides the navigation"))); }
+        }
+        if t.storage == "none" {
+            for pat in ["filesDir", "openFileOutput", "getSharedPreferences", "RoomDatabase", "SQLiteOpenHelper"] {
+                if code.contains(pat) { v.push((rel.clone(), format!("stores data ({pat}) although storage is 'none'"))); }
+            }
+        }
+        if !t.dark_mode && code.contains("setThemeMode(") {
+            v.push((rel.clone(), "offers a theme switch although dark mode is off".into()));
+        }
+    }
+    v
+}
+
+/// Verifies that the generated project matches the chosen configuration.
+pub fn config_check(dir: &Path, spec: &AppSpec) -> Check {
+    let t = &spec.tech;
+    let root = src_root(spec);
+    let pkg_path = spec.package_path();
+    let mut bad: Vec<String> = vec![];
+    let gradle = read(dir, "app/build.gradle.kts");
+    if !gradle.contains(&format!("minSdk = {}", t.min_sdk)) { bad.push(format!("minSdk is not {}", t.min_sdk)); }
+    let nav = read(dir, &format!("{root}/navigation/Navigation.kt"));
+    let want_nav = if spec.bottom_nav().is_empty() { "none" } else { t.navigation.as_str() };
+    if !nav.contains(&format!("const val NAV_STYLE = \"{want_nav}\"")) { bad.push(format!("navigation is not '{want_nav}'")); }
+    let vm_dir = dir.join(format!("{root}/ui/viewmodel"));
+    if t.architecture == "mvvm" {
+        for e in &spec.entities {
+            if !vm_dir.join(format!("{}ViewModel.kt", e.name)).exists() { bad.push(format!("{}ViewModel is missing", e.name)); }
+        }
+        if !gradle.contains("lifecycle-viewmodel-compose") { bad.push("ViewModel library missing".into()); }
+    } else if vm_dir.exists() {
+        bad.push("ViewModels present although the architecture is 'simple'".into());
+    }
+    for (rel, reason) in config_violations(dir, spec) {
+        bad.push(format!("{}: {reason}", rel.rsplit('/').next().unwrap_or(&rel)));
+    }
+    let unit = dir.join(format!("app/src/test/java/{pkg_path}/FormattersTest.kt")).exists();
+    if unit != t.unit_tests { bad.push(format!("unit tests {}", if t.unit_tests { "missing" } else { "present although turned off" })); }
+    let ui = dir.join(format!("app/src/androidTest/java/{pkg_path}/AppUiTest.kt")).exists() && dir.join(format!("app/src/androidTest/java/{pkg_path}/PersistenceTest.kt")).exists();
+    let any_ui = dir.join(format!("app/src/androidTest/java/{pkg_path}")).exists();
+    if t.ui_tests && !ui { bad.push("UI tests missing".into()); }
+    if !t.ui_tests && any_ui { bad.push("UI tests present although turned off".into()); }
+    for e in &spec.entities {
+        let repo = read(dir, &format!("{root}/data/{}Repository.kt", e.name));
+        let want = if t.storage == "none" { "persistent = false" } else { "persistent = true" };
+        if !repo.contains(want) { bad.push(format!("{}Repository does not use storage '{}'", e.name, t.storage)); }
+    }
+    let java = walkdir::WalkDir::new(dir.join("app/src")).into_iter().flatten().any(|e| e.path().extension().map(|x| x == "java").unwrap_or(false));
+    if java { bad.push("Java files found (configuration: Kotlin)".into()); }
+    if dir.join("app/src/main/res/layout").exists() { bad.push("XML layouts found (configuration: Jetpack Compose)".into()); }
+    if !t.dark_mode && spec.theme_mode != "light" { bad.push("theme is not light although dark mode is off".into()); }
+    let summary = crate::android::techconfig::describe(t);
+    if bad.is_empty() { ck("Project matches the chosen configuration", "passed", summary) }
+    else { ck("Project matches the chosen configuration", "failed", bad.join("; ")) }
 }
 
 pub fn runtime_risks(file: &str, screen: &str, code: &str, uses_internet: bool) -> Vec<Risk> {
@@ -283,6 +367,61 @@ mod tests {
             let r = check_project(&p, &spec);
             for c in &r.checks { assert_eq!(c.status, "passed", "{}: {}: {}", t.id, c.name, c.detail); }
         }
+    }
+
+    #[test]
+    fn every_profile_and_template_matches_its_configuration() {
+        use crate::android::techconfig::{builtin_profiles, TechConfig};
+        let d = tempfile::tempdir().unwrap();
+        let tpl = d.path().join("tpl");
+        std::fs::create_dir_all(&tpl).unwrap();
+        std::fs::write(tpl.join("gradlew"), "#!/bin/sh\n").unwrap();
+        let mut configs: Vec<(String, TechConfig)> = builtin_profiles().into_iter().map(|(n, _, c)| (n.to_string(), c)).collect();
+        configs.push(("rail+mvvm+memory".into(), TechConfig { architecture: "mvvm".into(), navigation: "rail".into(), storage: "none".into(), min_sdk: 28, dark_mode: false, ..Default::default() }));
+        configs.push(("tabs+unit only".into(), TechConfig { navigation: "tabs".into(), ui_tests: false, design: "minimalist".into(), ..Default::default() }));
+        for (name, cfg) in &configs {
+            for t in crate::android::templates::list() {
+                let spec = crate::android::templates::spec_with(t.id, "", "", Some(cfg.clone())).unwrap();
+                assert_eq!(&spec.tech.architecture, &cfg.architecture);
+                let p = d.path().join(format!("{}-{}", t.id, name.replace(|c: char| !c.is_alphanumeric(), "")));
+                write_project(&p, &spec, Path::new("/sdk"), &tpl, true).unwrap();
+                let r = check_project(&p, &spec);
+                for c in &r.checks { assert_eq!(c.status, "passed", "{name}/{}: {}: {}", t.id, c.name, c.detail); }
+                for (rel, code) in crate::android::scaffold::generate(&spec).files.iter().filter(|(n, _)| n.ends_with(".kt")) {
+                    assert!(!code.contains("{{"), "{rel}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn configuration_violations_are_found_and_stale_files_removed() {
+        use crate::android::techconfig::TechConfig;
+        let d = tempfile::tempdir().unwrap();
+        let tpl = d.path().join("tpl");
+        std::fs::create_dir_all(&tpl).unwrap();
+        std::fs::write(tpl.join("gradlew"), "#!/bin/sh\n").unwrap();
+        let mvvm = crate::android::templates::spec_with("todo", "", "", Some(TechConfig { architecture: "mvvm".into(), ..Default::default() })).unwrap();
+        let p = d.path().join("p");
+        write_project(&p, &mvvm, Path::new("/sdk"), &tpl, true).unwrap();
+        // an AI screen that ignores MVVM and draws its own navigation bar
+        let f = p.join(screen_file(&mvvm, "Tasks"));
+        let code = std::fs::read_to_string(&f).unwrap()
+            .replace("val vm: TaskViewModel = viewModel()\n", "")
+            .replace("vm.items", "AppData.tasks.items")
+            .replace("SearchField(", "NavigationBar(modifier = Modifier) { }\n            SearchField(");
+        std::fs::write(&f, code).unwrap();
+        let v = config_violations(&p, &mvvm);
+        assert!(v.iter().any(|(_, r)| r.contains("TaskViewModel")), "{v:?}");
+        assert!(v.iter().any(|(_, r)| r.contains("navigation bar")), "{v:?}");
+        assert_eq!(config_check(&p, &mvvm).status, "failed");
+        // switching back to 'simple' without tests removes ViewModels and tests
+        let simple = crate::android::templates::spec_with("todo", "", "", Some(TechConfig { unit_tests: false, ui_tests: false, ..Default::default() })).unwrap();
+        write_project(&p, &simple, Path::new("/sdk"), &tpl, true).unwrap();
+        let root = crate::android::scaffold::src_root(&simple);
+        assert!(!p.join(format!("{root}/ui/viewmodel")).exists());
+        assert!(!p.join("app/src/androidTest").join(simple.package_path()).exists());
+        assert_eq!(config_check(&p, &simple).status, "passed", "{}", config_check(&p, &simple).detail);
     }
 
     #[test]

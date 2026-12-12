@@ -140,7 +140,10 @@ export function PhoneMockup({ spec, screenId, dark, landscape }: { spec: AppSpec
   if (!screen) return null;
   const t = mockTheme(spec, dark);
   const nav = spec.screens.filter((s) => s.in_bottom_nav);
-  const showNav = nav.some((n) => n.id === screen.id) && spec.design.navigation === "bottom";
+  const isMain = nav.some((n) => n.id === screen.id);
+  const showNav = isMain && spec.design.navigation === "bottom";
+  const showTabs = isMain && spec.design.navigation === "tabs";
+  const showMenu = isMain && spec.design.navigation === "drawer";
   const bg = spec.design.gradient_background ? `linear-gradient(180deg, ${t.primary}55, ${t.bg} 45%, ${t.secondary}44)` : t.bg;
   const fontFamily = spec.design.font_family === "mono" ? "var(--mono)" : spec.design.font_family === "serif" ? "Georgia, serif" : "Roboto, Inter, sans-serif";
   return (
@@ -151,9 +154,15 @@ export function PhoneMockup({ spec, screenId, dark, landscape }: { spec: AppSpec
         <div className="screen" style={{ background: bg, color: t.text, fontFamily }}>
           <div style={{ height: 34 }} />
           <div style={{ padding: `6px ${t.spacing}px 10px`, display: "flex", alignItems: "center", gap: 8 }}>
-            {!showNav && screen.kind !== "login" && <span style={{ fontSize: 16 }}>←</span>}
+            {showMenu && <span style={{ fontSize: 16 }} title="Opens the navigation drawer">☰</span>}
+            {!isMain && screen.kind !== "login" && <span style={{ fontSize: 16 }}>←</span>}
             <div style={{ fontSize: spec.design.style === "ios" && showNav ? 24 : 17, fontWeight: spec.design.title_weight, flex: 1 }}>{screen.title}</div>
           </div>
+          {showTabs && (
+            <div style={{ display: "flex", borderBottom: `1px solid ${t.dark ? "#2a2a30" : "#e4e4ea"}`, marginBottom: 8 }}>
+              {nav.map((n) => <div key={n.id} style={{ flex: 1, textAlign: "center", fontSize: 10, padding: "6px 2px", color: n.id === screen.id ? t.primary : t.muted, borderBottom: n.id === screen.id ? `2px solid ${t.primary}` : "2px solid transparent", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{n.title}</div>)}
+            </div>
+          )}
           <div style={{ flex: 1, overflow: "hidden", padding: `0 ${t.spacing}px` }}><Body spec={spec} screen={screen} t={t} /></div>
           {screen.kind === "list" && <div style={{ position: "absolute", right: 16, bottom: showNav ? 76 : 18, width: 48, height: 48, borderRadius: 14, background: t.primary, color: t.onPrimary, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 24 }}>+</div>}
           {showNav && (

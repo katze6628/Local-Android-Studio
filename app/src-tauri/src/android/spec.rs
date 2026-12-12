@@ -3,6 +3,7 @@
 //! consistent spec, filling sensible defaults, and reports what it had to change.
 use crate::android::design::DesignTokens;
 use crate::android::icons::{is_core_icon, GLYPHS};
+use crate::android::techconfig::{self, TechConfig};
 use crate::security::{safe_name, valid_package};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -103,6 +104,9 @@ pub struct AppSpec {
     /// compose (default). xml is accepted in the spec but generation currently always uses Compose.
     #[serde(default = "compose")]
     pub ui_mode: String,
+    /// Technical configuration chosen in the App Configuration Studio (defaults = recommended).
+    #[serde(default)]
+    pub tech: TechConfig,
 }
 
 fn compose() -> String { "compose".into() }
@@ -151,6 +155,9 @@ pub struct UserConfig {
     pub design: Option<DesignTokens>,
     pub custom_icon_png: Option<String>,
     pub ui_mode: String,
+    /// Configuration from the App Configuration Studio; None = recommended defaults.
+    #[serde(default)]
+    pub tech: Option<TechConfig>,
 }
 
 pub fn lower_camel(s: &str) -> String {
@@ -408,21 +415,40 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
         }
     }
 
+    // ---- technical configuration (App Configuration Studio)
+    let tech_given = cfg.tech.clone().or_else(|| raw.get("tech").and_then(|t| serde_json::from_value::<TechConfig>(t.clone()).ok()));
+    let tech_explicit = tech_given.is_some();
+    let (mut tech, tech_notes) = techconfig::sanitize(&tech_given.unwrap_or_default());
+    notes.extend(tech_notes);
+
     // ---- design
-    let style = if !cfg.design_style.is_empty() { cfg.design_style.clone() } else {
+    let mut style = if !cfg.design_style.is_empty() { cfg.design_style.clone() } else {
         let st = s(raw.get("design").unwrap_or(&Value::Null), "style");
         if st.is_empty() { "material3".into() } else { st }
     };
-    let design = cfg.design.clone().unwrap_or_else(|| DesignTokens::preset(&style));
+    if tech_explicit && cfg.design.is_none() { style = techconfig::design_style(&tech, &style); }
+    let mut design = cfg.design.clone().unwrap_or_else(|| DesignTokens::preset(&style));
+    if tech_explicit {
+        design.navigation = tech.navigation.clone();
+    } else {
+        // older projects: the design tokens decide the navigation
+        tech.navigation = design.navigation.clone();
+    }
     let primary = valid_hex(&cfg.primary_color).or_else(|| valid_hex(&s(raw, "primary_color"))).unwrap_or_else(|| design.default_primary.clone());
     let secondary = valid_hex(&cfg.secondary_color).or_else(|| valid_hex(&s(raw, "secondary_color"))).unwrap_or_else(|| design.default_secondary.clone());
-    let theme_mode = pick(&cfg.theme_mode, &s(raw, "theme_mode"), &["dark", "light", "system"], if design.style == "gaming" { "dark" } else { "system" });
+    let mut theme_mode = pick(&cfg.theme_mode, &s(raw, "theme_mode"), &["dark", "light", "system"], if design.style == "gaming" { "dark" } else { "system" });
+    if !tech.dark_mode && theme_mode != "light" {
+        if tech_explicit && theme_mode == "dark" { notes.push("Dark mode is turned off in the configuration; the app uses the light theme.".into()); }
+        theme_mode = "light".into();
+    }
     let orientation = pick(&cfg.orientation, &s(raw, "orientation"), &["portrait", "landscape", "unspecified"], "unspecified");
     let mut glyph = s(raw, "icon_glyph");
     if !GLYPHS.iter().any(|(g, _)| *g == glyph) { glyph = guess_glyph(&format!("{name} {prompt}")).into(); }
 
-    let min_sdk = if cfg.min_sdk >= 21 { cfg.min_sdk } else { raw.get("min_sdk").and_then(|x| x.as_u64()).map(|x| x as u32).filter(|x| (21..=35).contains(x)).unwrap_or(24) };
+    let min_sdk = if tech_explicit { tech.min_sdk } else if cfg.min_sdk >= 21 { cfg.min_sdk } else { raw.get("min_sdk").and_then(|x| x.as_u64()).map(|x| x as u32).filter(|x| (21..=35).contains(x)).unwrap_or(24) };
     let target_sdk = if cfg.target_sdk >= 30 { cfg.target_sdk.min(crate::android::versions::COMPILE_SDK) } else { crate::android::versions::TARGET_SDK };
+    let min_sdk = min_sdk.min(target_sdk);
+    tech.min_sdk = min_sdk;
 
     let integrations: Vec<String> = raw.get("external_integrations").and_then(|x| x.as_array())
         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).filter(|x| !x.trim().is_empty()).collect()).unwrap_or_default();
@@ -432,7 +458,7 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
         package,
         description: if !cfg.description.is_empty() { cfg.description.clone() } else { s(raw, "description") },
         overview: s(raw, "overview"),
-        min_sdk: min_sdk.min(target_sdk),
+        min_sdk,
         target_sdk,
         orientation,
         theme_mode,
@@ -448,8 +474,11 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
         start_screen: start,
         permissions,
         external_integrations: integrations,
-        architecture: "Single-activity Jetpack Compose app, Navigation Compose, file-backed JSON repositories (org.json) exposed as StateFlow, Material 3 theme generated from design tokens.".into(),
+        architecture: format!("Single-activity Jetpack Compose app, Navigation Compose, {}, {}, Material 3 theme generated from design tokens.",
+            if tech.storage == "none" { "in-memory repositories (nothing is saved)" } else { "file-backed JSON repositories (org.json)" },
+            if tech.architecture == "mvvm" { "one ViewModel per entity between screens and repositories (MVVM)" } else { "repositories exposed as StateFlow and used directly by screens" }),
         ui_mode: "compose".into(),
+        tech,
     };
     if cfg.ui_mode == "xml" {
         notes.push("XML layout mode is not available yet; the app is generated with Jetpack Compose.".into());
@@ -466,6 +495,8 @@ pub fn revalidate(spec: &AppSpec) -> (AppSpec, Vec<String>) {
         secondary_color: spec.secondary_color.clone(), theme_mode: spec.theme_mode.clone(), orientation: spec.orientation.clone(),
         design_style: spec.design.style.clone(), design: Some(spec.design.clone()), custom_icon_png: spec.custom_icon_png.clone(),
         ui_mode: spec.ui_mode.clone(),
+        // the design tokens (Design Studio) are the source of truth for navigation after creation
+        tech: Some(TechConfig { navigation: spec.design.navigation.clone(), ..spec.tech.clone() }),
     };
     let (mut s2, notes) = normalize(&raw, &cfg, &spec.description);
     s2.overview = spec.overview.clone();

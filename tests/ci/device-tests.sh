@@ -2,7 +2,8 @@
 # Runs on an Android emulator in CI, for every generated project in ~/AndroidProjects:
 #   1. install the delivered APK, start it, check it is still running after 5 s
 #   2. drive it with 500 random events (monkey) and fail on any crash or ANR
-#   3. run the generated instrumented tests (data must survive an app restart)
+#   3. run the generated instrumented tests (UI test of the navigation; data survives an app restart),
+#      when the project's configuration includes UI tests
 set -u
 results=()
 fail=0
@@ -11,7 +12,7 @@ for proj in "$HOME"/AndroidProjects/*/; do
   [ "$name" = "Builds" ] && continue
   [ -f "$proj/.las/spec.json" ] || continue
   pkg="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["package"])' "$proj/.las/spec.json")"
-  apk="$(ls "$HOME/AndroidProjects/Builds/$name/"*-debug.apk 2>/dev/null | head -n1)"
+  apk="$(find "$HOME/AndroidProjects/Builds/$name/" -maxdepth 1 -name "*-debug.apk" 2>/dev/null | head -n1)"
   echo "::group::$name ($pkg)"
   status="ok"
   if [ -z "$apk" ]; then echo "no APK"; status="no-apk"; fail=1; echo "::endgroup::"; results+=("$name: $status"); continue; fi
@@ -30,7 +31,9 @@ for proj in "$HOME"/AndroidProjects/*/; do
       adb logcat -d -b crash | tail -40
     fi
   fi
-  if [ "$status" = ok ]; then
+  if [ "$status" = ok ] && [ ! -d "$proj/app/src/androidTest" ]; then
+    echo "no UI tests in this configuration"
+  elif [ "$status" = ok ]; then
     if ! (cd "$proj" && ./gradlew connectedDebugAndroidTest --console=plain -q > /tmp/at.log 2>&1); then
       status="instrumented-tests-failed"; tail -40 /tmp/at.log
     fi
