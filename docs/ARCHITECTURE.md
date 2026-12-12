@@ -30,7 +30,13 @@
 │               edit.rs       AI modifications (plan → spec diff → affected files)    │
 │               history.rs    git versions, diff, restore                             │
 │               signing.rs    keystores (keytool), env-only secrets                   │
-│               device.rs     adb devices/install/launch test, emulator               │
+│               device.rs     adb devices/install/launch test, screenshots, emulator  │
+│               repair.rs     diagnosis, feature guard, repair log                    │
+│               project_check navigation graph, resources, manifest, crash patterns,  │
+│                             APK-vs-plan checks, quality level                       │
+│               benchmark.rs  model benchmark (planning, Compose, Kotlin, repair,     │
+│                             quality, speed, memory, optional real build)            │
+│ explain.rs    plain-language explanations of stages, errors and failures            │
 │ runner.rs     allowlisted process runner (no shell, timeouts, cancel, redaction,    │
 │               optional bubblewrap sandbox)                                          │
 │ security.rs   path containment, atomic/private writes, allowlists, validation       │
@@ -60,14 +66,19 @@ which 7B–30B models do well.
 ## Build-fix loop
 
 ```
-build ─► success ─► validate ─► deliver
+project checks ─► (AI makes crash patterns safe, feature-guarded) ─►
+build ─► success ─► validate APK + compare with plan ─► deliver (quality level)
   │
   └─► failure ─► classify (code / network / SDK / JDK / memory / other)
                    │
-                   └─ code ─► group errors per file ─► AI fix (file + errors + contract)
-                               ├─ static check of the answer
-                               ├─ skip if identical to a correction already tried (hash)
-                               └─ no usable fix ─► restore the last working version, report it
+                   └─ code ─► group errors per file ─► diagnose causes
+                               ├─ generated file ─► restore it from the plan
+                               └─ screen / helper ─► AI fix (file + diagnosed errors + cause hints + contract)
+                                    ├─ static check of the answer
+                                    ├─ feature guard (no lost data ops / navigation / inputs)
+                                    ├─ skip if identical to a correction already tried (hash)
+                                    └─ no usable fix ─► restore the last working version, report it
+                             every step ─► repair log + plain-language event
                              ─► rebuild (until retry limit)
 ```
 

@@ -1,7 +1,7 @@
 # Acceptance tests — status
 
 This file records what has actually been executed, where, and what has not. Nothing is marked as passed unless it ran.
-Last update: 2026-12-12 (version 0.1.0).
+Last update: 2026-12-12 (version 0.2.0).
 
 | Test | Status | Evidence / limitation |
 |---|---|---|
@@ -31,3 +31,14 @@ local-android-studio cli validate ~/AndroidProjects/Builds/<App>/<App>-debug.apk
 
 On GitHub: **Actions › AI end-to-end › Run workflow** runs Test C, D and E with a real local model on the CI machine
 (CPU only — expect one to three hours) and uploads the APKs, reports and logs.
+
+## Upgrade 0.2 — requirement status
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| 1. Autonomous development | ✅ pipeline complete; ⚠️ not yet run with a real model | End-to-end test with mock AI; all templates build into verified APKs in CI |
+| 2. Intelligent self-repair | ✅ implemented and tested | Diagnosis + cause hints, feature guard (unit test: stripped "fix" rejected), restored generated files, repair log — asserted in the end-to-end test |
+| 3. Model intelligence | ✅ implemented; ⚠️ benchmark not yet run on a real model | Per-step models; model statistics from real builds (DB test); benchmark runs end-to-end against the mock and stores results |
+| 4. Visual preview + natural-language changes | ✅ implemented and tested (mock AI); ⚠️ screenshots not tested on a device | "Make the background dark blue and put the settings button at the top right" → background color in the theme + settings action added (end-to-end test). Device screenshots use `adb screencap`; no device was available |
+| 5. Zero programming experience | ✅ implemented | Plain explanations (unit test: no jargon in user text), activity feed, plain failure screens; verified visually in the running app |
+| 6. Reliability & testing | ✅ implemented and passing in CI | Navigation, reachability, resources, manifest, crash-pattern and APK-vs-plan checks pass for all 14 real template builds; quality level in every report |

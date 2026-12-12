@@ -14,6 +14,7 @@ USER PROMPT → AI ANALYSIS → APP DESIGN → CODE GENERATION → ANDROID BUILD
 * Native apps: **Kotlin · Jetpack Compose · Material Design 3**, single-activity, Navigation Compose, data stored on the device.
 * **Local AI only**: Ollama, LM Studio or any OpenAI-compatible local server (llama.cpp `llama-server`, vLLM, LocalAI). No cloud API is needed or contacted.
 * **Real builds**: the actual Gradle build (`./gradlew assembleDebug`) runs on your machine; compiler errors are analysed and fixed by the AI in targeted rounds.
+* **Made for people who can't program**: plain-English progress and explanations ("The navigation of this app contains a mistake. I'm trying to fix it automatically."); technical details only when you ask for them.
 * **Honest results**: a generation is only `SUCCESS` when a valid APK exists and passed validation with the Android build tools (`aapt2`, `apksigner`). Nothing is faked, nothing is renamed to `.apk`.
 * **Free software**: GPL-3.0-or-later. Everything in the stack is open source, with one unavoidable exception: Google's Android SDK binaries (see [Licences](#licences)).
 
@@ -83,6 +84,10 @@ Start **Local Android Studio** from the menu, the desktop icon, or `local-androi
 1. **AI Models** — the app detects Ollama, LM Studio and OpenAI-compatible servers and lists installed models.
    It suggests models that fit your RAM and disk (only Apache-2.0-licensed coding models are suggested) and warns when a model is too large.
    Download one (e.g. `qwen2.5-coder:14b` with 16 GB+ RAM, `qwen3-coder:30b` with 32 GB), press **Test**, then **Use**.
+   Optionally choose different models per step (planning, writing the screens, repairing) and use **Compare models**:
+   *Test this model* measures a model on real app-building tasks — planning, a Compose screen, Kotlin type fixes,
+   a four-error repair, code quality, speed (exact tokens/s from Ollama) and memory — optionally with a real Gradle
+   build, and shows the scores next to the real success rate of the apps you built with that model.
 2. **Dashboard** — shows the real status of the AI runtime, the Android toolchain and the system. Any missing piece is listed with the command that fixes it.
 
 ## Creating an app
@@ -120,6 +125,24 @@ and everything that must be exactly right is generated deterministically:
 | 8. Error correction | Kotlin/AAPT/manifest errors are parsed and grouped per file; only the affected file and its errors go to the AI; identical corrections are never applied twice; a limited number of rounds; a screen that keeps failing is restored to its last working version — **and this is reported** |
 | 9. APK validation | File exists and is non-empty, valid ZIP, contains a compiled binary manifest, `classes.dex` and resources; `aapt2 dump badging` (package name, launcher activity, versions); `apksigner verify` (signature, debug vs release key). Optional: unit tests and Android lint |
 | 10. Delivery | APK copied to the builds folder with `build-info.json`, `build.log` and the source ZIP |
+
+**Plain language.** While this happens you see a friendly activity feed ("Writing the screens of your app…",
+"The “Tasks” screen mixes up two kinds of values. I'm trying to fix it automatically."). If something can't be
+fixed, the result screen explains what happened and what you can do; the compiler output, the build log and the
+repair log are one click away under *Technical details*.
+
+**Self-repair.** Every compiler error is diagnosed (unknown name, wrong type, wrong parameters, drawing from a click
+handler, missing value, syntax, …) and the model gets instructions for that cause. A **feature guard** compares the
+code before and after each repair and rejects "fixes" that would remove data operations, navigation or most of the
+buttons and inputs. Generated files broken by a hand edit are restored from the plan. Everything is recorded in
+`.las/repair-log.json` and summarised in plain words ("The “Tasks” screen: repaired automatically (1 round).").
+
+**Reliability checks.** Before building: every screen exists and is registered, navigation only targets existing
+screens, every screen is reachable from the start screen, every referenced resource exists, the manifest and package
+are complete, and the code is scanned for common crash patterns (one AI round makes them safe). After building: the
+app name and Android versions inside the APK are compared with the plan. Every report shows the **quality level**
+reached — *Compiled → Valid app file → Automatic tests → Started on a device* — and says plainly when the app has not
+been started on a device yet. Static crash-pattern findings are labelled as such; they are never presented as device tests.
 
 Every requested feature is reported as *implemented*, *incomplete* or *not implemented* (e.g. online services: generated apps work offline).
 Network problems, a missing SDK, a wrong JDK or out-of-memory are recognised and explained instead of being "fixed" by the AI.
@@ -177,6 +200,8 @@ Social are local-only).
 
 ## Preview, devices and the emulator
 
+* **Describe a change** under the preview, e.g. *"Make the background dark blue and put the settings button at the top right"*. The plan and code are updated (background color is part of the design system; buttons are added to the screen), the preview refreshes, and the change is a new version in History.
+* **Real screenshots**: *See the real app* installs the latest APK on a connected phone or emulator, starts it and shows a screenshot of the real running app (kept in `.las/screenshots/`), separate from the mockups.
 * **Static preview**: phone mockups of every screen in light/dark and portrait/landscape, generated from the spec and tokens, always labelled as mockups.
 * **Real device**: connect a phone with USB debugging; *Install on connected device* uses `adb install`. *Install & launch test* also launches the app, waits 5 s, checks the process is alive and reads the crash log — and reports exactly that.
 * **Emulator (optional)**: install with `sdkmanager emulator "system-images;android-35;google_apis;x86_64"`, create a device with `avdmanager create avd -n Pixel -k "system-images;android-35;google_apis;x86_64"`, then start it from Settings › Android or the Preview tab. The emulator is never required to build APKs.
@@ -197,6 +222,8 @@ local-android-studio cli templates                         # list templates
 local-android-studio cli template todo --name "My Tasks"   # build a template into an APK (no AI)
 local-android-studio cli generate "A habit tracker with streaks and a dark theme" --model qwen2.5-coder:14b   # full AI pipeline
 local-android-studio cli build <project-id-or-folder> --build release
+local-android-studio cli modify <project-id-or-folder> "Make the background dark blue"
+local-android-studio cli benchmark qwen2.5-coder:14b --with-build   # measure a model
 local-android-studio cli validate app.apk com.example.app
 local-android-studio cli check                             # toolchain + AI status
 ```
@@ -252,8 +279,8 @@ See [SECURITY.md](SECURITY.md).
 
 | Test | Where |
 |---|---|
-| Rust unit tests (spec normalisation, scaffold, Kotlin checks, error parsing, APK structure, security, signing, templates, designer) | `cd app/src-tauri && cargo test` |
-| End-to-end pipeline with a mock AI and a Gradle test double: spec → project → AI screens → compile error → AI fix → rebuild → validation honesty → AI modification (acceptance test E) | `app/src-tauri/tests/pipeline_e2e.rs` |
+| Rust unit tests (spec normalisation, scaffold, Kotlin checks, error parsing, plain explanations, diagnosis, feature guard, project checks on every template, APK structure, security, model statistics, benchmark, designer) | `cd app/src-tauri && cargo test` |
+| End-to-end pipeline with a mock AI and a Gradle test double: spec → project → AI screens → compile error → diagnosed AI fix (logged, explained in plain words) → rebuild → validation honesty and quality level → AI modification (acceptance test E) → preview change (background + settings button) → model benchmark | `app/src-tauri/tests/pipeline_e2e.rs` |
 | Every template generated and built with the **real** Android SDK and Gradle, APK verified with aapt2/apksigner, unit tests run | GitHub Actions (`.github/workflows/ci.yml`), APKs uploaded as artifacts |
 | Frontend type check and build, shellcheck, installer dry run | CI |
 | Acceptance tests C, D, E with a **real local model** (Ollama + qwen2.5-coder:7b on the CI machine) | GitHub Actions › *AI end-to-end* (started manually) |

@@ -66,3 +66,9 @@ before the "Autonomous Development & Reliability" upgrade.
    then refreshes the preview), a background color token in the design system, and **real screenshots** of the
    installed app from a connected phone or emulator (`adb screencap`), clearly separated from mockups.
 6. Tests for every step, CI, documentation.
+
+## Status after implementation (v0.2.0)
+
+All six steps are implemented and covered by tests (34 unit tests, extended end-to-end test, CI building all 14
+templates with the real Android SDK where the new project and APK-vs-plan checks pass for every template).
+What remains unproven is listed in [ACCEPTANCE.md](ACCEPTANCE.md): above all a full run with a **real** local model.
