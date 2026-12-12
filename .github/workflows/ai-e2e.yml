@@ -1,0 +1,84 @@
+name: AI end-to-end (acceptance tests C, D, E with a real local model)
+
+# Manually started (Actions › "AI end-to-end" › Run workflow). Runs the complete AI pipeline with a real model
+# in Ollama on the CI machine (CPU only, so it takes a long time):
+#   Test C: the to-do prompt from the specification → spec → code → Gradle → fixes → verified APK
+#   Test D: APK verification with aapt2/apksigner (part of the pipeline)
+#   Test E: "Change the app's primary color to blue and add a statistics screen." → rebuild → new APK
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Ollama model (Apache-2.0 licensed suggestions qwen2.5-coder:7b, qwen2.5-coder:14b)
+        default: qwen2.5-coder:7b
+
+jobs:
+  ai-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      MODEL: ${{ github.event.inputs.model || 'qwen2.5-coder:7b' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev patchelf
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.11.1" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: app/src-tauri }
+      - name: Android SDK components
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "platform-tools" > /dev/null
+      - name: Ollama and model
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          (OLLAMA_HOST=127.0.0.1:11434 OLLAMA_KEEP_ALIVE=2h ollama serve > /tmp/ollama.log 2>&1 &)
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:11434/api/version && break; sleep 1; done
+          ollama pull "$MODEL"
+      - name: Build Local Android Studio
+        run: |
+          cd app && npm ci && npm run build
+          cd src-tauri && cargo build --release --features custom-protocol
+      - name: Configure
+        run: |
+          mkdir -p ~/.config/local-android-studio ~/.local/share/local-android-studio/gradle-wrapper-template
+          cat > ~/.config/local-android-studio/settings.json <<JSON
+          {"sdk_dir": "$ANDROID_HOME", "java_home": "$JAVA_HOME", "provider": "ollama", "model": "$MODEL",
+           "context_size": 16384, "request_timeout_secs": 3600, "retry_limit": 4, "run_unit_tests": true, "temperature": 0.2}
+          JSON
+          cd ~/.local/share/local-android-studio/gradle-wrapper-template
+          echo 'rootProject.name = "t"' > settings.gradle.kts
+          gradle wrapper --gradle-version 8.11.1 --distribution-type bin -q
+          rm settings.gradle.kts
+      - name: "Test C: generate the to-do app from the specification's prompt"
+        env: { LAS_QUIET: "1" }
+        run: |
+          BIN=app/src-tauri/target/release/local-android-studio
+          $BIN cli generate "Create a simple but beautiful native Android to-do application. It must have a dashboard, the ability to add tasks, edit tasks, delete tasks, mark tasks as completed, filter tasks and save tasks locally so they remain available after restarting the application. Use Kotlin, Jetpack Compose and Material 3. Use a modern dark theme." > report-c.json
+          python3 -c 'import json; r=json.load(open("report-c.json")); print(r["status"], r["delivery"]["apk_file"], r["attempts"], "attempts"); [print(" ", s["id"], s["source"], s["complete"]) for s in r["screens"]]'
+      - name: "Test E: modify the app with AI and rebuild"
+        env: { LAS_QUIET: "1" }
+        run: |
+          BIN=app/src-tauri/target/release/local-android-studio
+          PROJECT="$(python3 -c 'import json; print(json.load(open("report-c.json"))["project_dir"])')"
+          $BIN cli modify "$PROJECT" "Change the app's primary color to blue and add a statistics screen." > report-e.json
+          python3 -c 'import json; r=json.load(open("report-e.json")); print(r["build"]["status"], r["build"]["delivery"]["apk_file"]); print(r["edit"]["changed_files"])'
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p artifacts
+          cp report-*.json artifacts/ 2>/dev/null || true
+          find ~/AndroidProjects/Builds -name '*.apk' -exec cp {} artifacts/ \; 2>/dev/null || true
+          find ~/AndroidProjects/Builds -name '*.log' -exec cp --backup=numbered {} artifacts/ \; 2>/dev/null || true
+          cp /tmp/ollama.log artifacts/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ai-e2e-results, path: artifacts/ }

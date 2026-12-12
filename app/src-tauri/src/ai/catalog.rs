@@ -16,8 +16,8 @@ pub struct Suggested {
 }
 
 pub const SUGGESTED: &[Suggested] = &[
-    Suggested { name: "qwen2.5-coder:3b", title: "Qwen2.5 Coder 3B", license: "Apache-2.0", size_gb: 1.9, min_ram_gb: 4.0, quality: "basic",
-        note: "Very small. Only for simple apps; expect more automatic fix rounds." },
+    Suggested { name: "qwen2.5-coder:1.5b", title: "Qwen2.5 Coder 1.5B", license: "Apache-2.0", size_gb: 1.0, min_ram_gb: 4.0, quality: "basic",
+        note: "Very small. Simple apps only; expect the standard screens to be used often." },
     Suggested { name: "qwen2.5-coder:7b", title: "Qwen2.5 Coder 7B", license: "Apache-2.0", size_gb: 4.7, min_ram_gb: 8.0, quality: "good",
         note: "Good default for 16 GB machines." },
     Suggested { name: "qwen2.5-coder:14b", title: "Qwen2.5 Coder 14B", license: "Apache-2.0", size_gb: 9.0, min_ram_gb: 14.0, quality: "very good",

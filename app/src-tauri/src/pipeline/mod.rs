@@ -438,6 +438,7 @@ impl Engine {
             self.log("apk", "Running unit tests (testDebugUnitTest)");
             let (ok, _) = gradle::run_task(dir, s, "testDebugUnitTest", self.cancel.clone()).await?;
             report.tests.push(apk::Check { name: "Unit tests".into(), status: if ok { "passed" } else { "failed" }.into(), detail: "testDebugUnitTest".into() });
+            self.log("apk", format!("[{}] Unit tests (testDebugUnitTest)", if ok { "passed" } else { "failed" }));
         } else {
             report.tests.push(apk::Check { name: "Unit tests".into(), status: "skipped".into(), detail: "Not enabled (Settings > Build)".into() });
         }
@@ -445,6 +446,7 @@ impl Engine {
             self.log("apk", "Running Android lint (lintDebug)");
             let (ok, _) = gradle::run_task(dir, s, "lintDebug", self.cancel.clone()).await?;
             report.tests.push(apk::Check { name: "Android lint".into(), status: if ok { "passed" } else { "failed" }.into(), detail: "lintDebug".into() });
+            self.log("apk", format!("[{}] Android lint (lintDebug)", if ok { "passed" } else { "failed" }));
         } else {
             report.tests.push(apk::Check { name: "Android lint".into(), status: "skipped".into(), detail: "Not enabled (Settings > Build)".into() });
         }

@@ -3,6 +3,7 @@
 //!   local-android-studio cli template <id> [--name NAME] [--package PKG] [--build debug|release|bundle]
 //!   local-android-studio cli generate "<prompt>" [--build debug]        (needs a configured local AI model)
 //!   local-android-studio cli build <project-id-or-dir> [--build debug]
+//!   local-android-studio cli modify <project-id-or-dir> "<request>"     (AI change, then rebuild)
 //!   local-android-studio cli validate <file.apk> <package>
 //!   local-android-studio cli templates
 //!   local-android-studio cli check
@@ -40,6 +41,13 @@ fn engine() -> Engine {
         job: "cli".into(),
         cancel: Arc::new(AtomicBool::new(false)),
     }
+}
+
+fn resolve_project(eng: &Engine, target: &str) -> Option<(String, PathBuf)> {
+    if let Ok(Some(p)) = eng.db.project(target) { return Some((p.id, PathBuf::from(p.path))); }
+    let d = PathBuf::from(target);
+    let d = d.canonicalize().unwrap_or(d);
+    eng.db.projects().ok()?.into_iter().find(|p| PathBuf::from(&p.path).canonicalize().map(|x| x == d).unwrap_or(false)).map(|p| (p.id.clone(), PathBuf::from(p.path)))
 }
 
 fn finish(report: serde_json::Value, ok: bool) -> i32 {
@@ -81,17 +89,24 @@ pub fn main(args: Vec<String>) -> i32 {
             "build" => {
                 let Some(target) = args.get(1) else { eprintln!("usage: cli build <project-id-or-dir>"); return 2 };
                 let eng = engine();
-                let (id, dir) = match eng.db.project(target) {
-                    Ok(Some(p)) => (p.id, PathBuf::from(p.path)),
-                    _ => {
-                        let d = PathBuf::from(target);
-                        let found = eng.db.projects().ok().and_then(|ps| ps.into_iter().find(|p| PathBuf::from(&p.path) == d));
-                        match found { Some(p) => (p.id, d), None => { eprintln!("unknown project {target}"); return 2 } }
-                    }
-                };
+                let Some((id, dir)) = resolve_project(&eng, target) else { eprintln!("unknown project {target}"); return 2 };
                 let spec = match load_spec(&dir) { Ok(s) => s, Err(e) => { eprintln!("{e}"); return 2 } };
                 match eng.build_and_deliver(&id, &dir, &spec, &build_type, true, HashMap::new(), vec![], vec![]).await {
                     Ok(r) => { let ok = r.status == "SUCCESS"; finish(serde_json::to_value(r).unwrap(), ok) }
+                    Err(e) => { eprintln!("error: {e}"); 1 }
+                }
+            }
+            "modify" => {
+                let (Some(target), Some(request)) = (args.get(1), args.get(2)) else { eprintln!("usage: cli modify <project-id-or-dir> \"<request>\""); return 2 };
+                let eng = engine();
+                let Some((id, dir)) = resolve_project(&eng, target) else { eprintln!("unknown project {target}"); return 2 };
+                let edit = match eng.modify(&id, request).await { Ok(e) => e, Err(e) => { eprintln!("error: {e}"); return 1 } };
+                eprintln!("{}", if edit.summary.is_empty() { &edit.answer } else { &edit.summary });
+                for f in &edit.changed_files { eprintln!("  changed {f}"); }
+                if edit.changed_files.is_empty() { return finish(serde_json::to_value(&edit).unwrap(), false); }
+                let spec = match load_spec(&dir) { Ok(s) => s, Err(e) => { eprintln!("{e}"); return 1 } };
+                match eng.build_and_deliver(&id, &dir, &spec, &build_type, true, edit.fallbacks.clone(), edit.screens.clone(), edit.notes.clone()).await {
+                    Ok(r) => { let ok = r.status == "SUCCESS"; finish(serde_json::json!({"edit": edit, "build": r}), ok) }
                     Err(e) => { eprintln!("error: {e}"); 1 }
                 }
             }
@@ -115,7 +130,7 @@ pub fn main(args: Vec<String>) -> i32 {
                 finish(serde_json::json!({"toolchain": checks, "providers": providers}), ok)
             }
             _ => {
-                eprintln!("commands: templates | template <id> | generate \"<prompt>\" | build <project> | validate <apk> <package> | check");
+                eprintln!("commands: templates | template <id> | generate \"<prompt>\" | build <project> | modify <project> \"<request>\" | validate <apk> <package> | check");
                 2
             }
         }
