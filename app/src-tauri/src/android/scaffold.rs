@@ -106,7 +106,8 @@ pub fn generate(spec: &AppSpec) -> Generated {
         f.push(("app/src/main/res/xml/network_security_config.xml".into(), include_str!("kt/NetworkSecurityConfig.xml").into()));
     }
     f.push((format!("{root}/data/AppData.kt"), app_data(spec)));
-    f.push((format!("{root}/data/AppSettings.kt"), fill(APP_SETTINGS, &[("PKG", pkg), ("THEME", &spec.theme_mode)])));
+    let settings_enc = if spec.tech.storage != "none" && spec.tech.encrypt_data { "true" } else { "false" };
+    f.push((format!("{root}/data/AppSettings.kt"), fill(APP_SETTINGS, &[("PKG", pkg), ("THEME", &spec.theme_mode), ("ENCRYPT", settings_enc)])));
     if spec.has_auth() {
         f.push((format!("{root}/data/AuthStore.kt"), fill(AUTH_STORE, &[("PKG", pkg)])));
     }
@@ -636,13 +637,19 @@ object AppData {{
 const APP_SETTINGS: &str = r#"package {{PKG}}.data
 
 import android.content.Context
+import {{PKG}}.util.Crypto
+import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** User preferences, persisted with SharedPreferences. */
+/**
+ * User preferences, persisted with SharedPreferences. When the app uses encrypted storage, values the app
+ * stores with putString are encrypted (AES-256-GCM, Keystore key) before being written.
+ */
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val encrypted = {{ENCRYPT}}
 
     private val _themeMode = MutableStateFlow(prefs.getString("theme_mode", "{{THEME}}") ?: "{{THEME}}")
     /** "system", "light" or "dark". */
@@ -661,8 +668,20 @@ class AppSettings(context: Context) {
         _notifications.value = on
     }
 
-    fun getString(key: String, default: String = ""): String = prefs.getString("user_$key", default) ?: default
-    fun putString(key: String, value: String) { prefs.edit().putString("user_$key", value).apply() }
+    fun getString(key: String, default: String = ""): String {
+        val raw = prefs.getString("user_$key", null) ?: return default
+        if (!encrypted) return raw
+        return try {
+            String(Crypto.decrypt(Base64.decode(raw, Base64.NO_WRAP)), Charsets.UTF_8)
+        } catch (e: Exception) {
+            raw // written before encryption was on
+        }
+    }
+
+    fun putString(key: String, value: String) {
+        val stored = if (encrypted) Base64.encodeToString(Crypto.encrypt(value.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP) else value
+        prefs.edit().putString("user_$key", stored).apply()
+    }
 
     /** Removes every setting (used by "Erase all data"). */
     fun clearAll() {
