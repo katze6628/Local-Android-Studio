@@ -103,7 +103,7 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
           <div><h1>Making {proposal?.spec.name}</h1><p>I write the app, build it, repair mistakes on my own and check the result. You can follow along below — no action needed.</p></div>
           {genState.running && <button className="btn danger" onClick={() => genJob && api.cancelJob(genJob)}><Square />Stop</button>}
         </div>
-        <BuildProgress job={genState} />
+        <BuildProgress job={genState} only={["design", "project", "implementation", "validation", "build", "fix", "apk", "delivery"]} />
         {genState.result?.status === "error" && <div className="plain-box" style={{ borderColor: "var(--danger)", marginTop: 14 }}><h2>I had to stop</h2><p>{genState.result.message}</p><div className="row"><button className="btn" onClick={() => setStep("spec")}>Back to the plan</button></div></div>}
       </div>
     );

@@ -115,7 +115,9 @@ pub async fn validate(path: &Path, expected_package: &str, s: &Settings) -> Vali
             info.package = badging_value(pkg_line, "name");
             info.version_code = badging_value(pkg_line, "versionCode");
             info.version_name = badging_value(pkg_line, "versionName");
-            info.min_sdk = out.lines().find(|l| l.starts_with("sdkVersion:")).map(|l| l.trim_start_matches("sdkVersion:").trim_matches(|c| c == '\'' || c == ' ').to_string()).unwrap_or_default();
+            // aapt2 writes "minSdkVersion:'24'", older tools "sdkVersion:'24'"
+            info.min_sdk = out.lines().find_map(|l| l.strip_prefix("minSdkVersion:").or_else(|| l.strip_prefix("sdkVersion:")))
+                .map(|v| v.trim_matches(|c| c == '\'' || c == ' ').to_string()).unwrap_or_default();
             info.target_sdk = out.lines().find(|l| l.starts_with("targetSdkVersion:")).map(|l| l.trim_start_matches("targetSdkVersion:").trim_matches(|c| c == '\'' || c == ' ').to_string()).unwrap_or_default();
             info.label = out.lines().find(|l| l.starts_with("application-label:")).map(|l| l.trim_start_matches("application-label:").trim_matches('\'').to_string()).unwrap_or_default();
             info.launchable_activity = out.lines().find(|l| l.starts_with("launchable-activity:")).map(|l| badging_value(l, "name")).unwrap_or_default();

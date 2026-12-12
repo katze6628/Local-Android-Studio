@@ -216,6 +216,8 @@ pub fn check_apk_against_spec(info: &ApkInfo, spec: &AppSpec) -> Vec<Check> {
         let ok = info.min_sdk == spec.min_sdk.to_string() && info.target_sdk == spec.target_sdk.to_string();
         v.push(ck("Android versions in the APK match", if ok { "passed" } else { "failed" },
             format!("minSdk {} (expected {}), targetSdk {} (expected {})", info.min_sdk, spec.min_sdk, info.target_sdk, spec.target_sdk)));
+    } else {
+        v.push(ck("Android versions in the APK match", "skipped", "the Android tools did not report the versions"));
     }
     v
 }
