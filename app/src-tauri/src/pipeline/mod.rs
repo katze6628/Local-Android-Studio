@@ -261,6 +261,8 @@ impl Engine {
         if use_ai {
             let ai = self.ai_for("code")?;
             self.stage("implementation", "running", format!("Writing {} screens with {}", spec.screens.len(), ai.model));
+            // A model that keeps answering with reasoning only would cost minutes per screen for nothing.
+            let mut empty_answers = 0usize;
             for (i, s) in spec.screens.iter().enumerate() {
                 self.check_cancel()?;
                 let rel = screen_file(&spec, &s.id);
@@ -271,14 +273,25 @@ impl Engine {
                     continue;
                 }
                 self.log("implementation", format!("[{}/{}] {}Screen ({})", i + 1, spec.screens.len(), s.id, s.kind));
+                if empty_answers >= 2 {
+                    reports.push(ScreenReport { id: s.id.clone(), title: s.title.clone(), source: "baseline-fallback".into(),
+                        complete: baseline_is_complete(&s.kind), notes: vec!["skipped: the model gave no usable answers for the previous screens".into()] });
+                    continue;
+                }
                 let r = self.implement_screen(&ai, &spec, &s.id, &baseline).await;
                 match r {
                     Ok((code, notes, incomplete)) => {
+                        empty_answers = 0;
                         safe_write(&inside(&dir, &rel)?, code.as_bytes())?;
                         reports.push(ScreenReport { id: s.id.clone(), title: s.title.clone(), source: "ai".into(), complete: incomplete.is_empty(), notes: [notes, incomplete].concat() });
                     }
                     Err(e) => {
                         if self.cancelled() { return Err(e); }
+                        let msg = e.to_string();
+                        if msg.contains("only produced its reasoning") || msg.contains("(almost) empty") { empty_answers += 1; } else { empty_answers = 0; }
+                        if empty_answers == 2 {
+                            self.explain("implementation", "warning", format!("The model {} keeps answering without code. I'm using the ready-made screens for the rest of the app so you still get a working app. A coding model such as qwen2.5-coder works much better for this.", ai.model));
+                        }
                         self.notice("implementation", format!("{}Screen: {e}. Using the standard implementation.", s.id));
                         self.explain("implementation", "warning", format!("The AI couldn't write the “{}” screen well enough, so I'm using a ready-made version of it.", s.title));
                         reports.push(ScreenReport { id: s.id.clone(), title: s.title.clone(), source: "baseline-fallback".into(),

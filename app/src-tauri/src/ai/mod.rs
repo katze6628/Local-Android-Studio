@@ -180,9 +180,14 @@ pub fn extract_json(text: &str) -> Option<serde_json::Value> {
 }
 
 /// Remove <think>…</think> reasoning blocks some local models emit.
+/// Remove the reasoning of thinking models: `<think>…</think>` blocks, reasoning before a lone `</think>` (the
+/// chat template opened the block), and an unclosed `<think>` at the end (the answer was cut off while thinking).
 pub fn strip_think(text: &str) -> String {
     let re = regex::Regex::new(r"(?s)<think>.*?</think>").unwrap();
-    re.replace_all(text, "").to_string()
+    let mut t = re.replace_all(text, "").to_string();
+    if let Some(i) = t.rfind("</think>") { t = t[i + "</think>".len()..].to_string(); }
+    if let Some(i) = t.find("<think>") { t.truncate(i); }
+    t
 }
 
 /// Extract a code block. Prefers ```kotlin fences; falls back to the whole answer.
@@ -215,5 +220,9 @@ mod tests {
     fn code_extraction() {
         assert_eq!(extract_code("text\n```kotlin\nfun a() {}\n```\nmore", "kotlin"), "fun a() {}\n");
         assert_eq!(extract_code("```kotlin\nfun a() {}", "kotlin"), "fun a() {}\n");
+        // thinking models: reasoning (with code-like snippets) must never be taken as the answer
+        assert_eq!(extract_code("<think>maybe ```kotlin\nfun wrong() {}\n```</think>\n```kotlin\nfun right() {}\n```", "kotlin"), "fun right() {}\n");
+        assert_eq!(extract_code("I should write ```kotlin\nfun wrong() {}\n``` hmm</think>\n```kotlin\nfun right() {}\n```", "kotlin"), "fun right() {}\n");
+        assert_eq!(strip_think("answer <think>cut off reasoning"), "answer ");
     }
 }

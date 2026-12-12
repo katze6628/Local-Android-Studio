@@ -61,7 +61,29 @@ pub async fn show(url: &str, name: &str) -> AppResult<ModelInfo> {
     })
 }
 
+/// Whether a model is a "thinking" model (Qwen3, DeepSeek-R1, gpt-oss, …), cached per server and model.
+async fn thinks(url: &str, model: &str) -> bool {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let key = format!("{url}|{model}");
+    if let Some(v) = cache.lock().unwrap().get(&key) { return *v; }
+    let v = match show(url, model).await {
+        Ok(info) => info.capabilities.iter().any(|c| c == "thinking"),
+        Err(_) => return false, // unknown: do not cache, ask again next time
+    };
+    cache.lock().unwrap().insert(key, v);
+    v
+}
+
 pub async fn chat(ai: &Ai, messages: &[Message], json_mode: bool, on_token: Option<TokenFn<'_>>) -> AppResult<String> {
+    // Thinking models spend thousands of tokens on hidden reasoning before the answer; for writing code against a
+    // fixed contract that makes them slow and can leave no room for the answer. Ask Ollama to skip it.
+    let thinking_model = thinks(&ai.url, &ai.model).await;
+    // Qwen3 builds whose Ollama template does not support the think switch still honour "/no_think" in the prompt.
+    let mut messages: Vec<Message> = messages.to_vec();
+    if !thinking_model && ai.model.to_lowercase().contains("qwen3") {
+        if let Some(m) = messages.iter_mut().rev().find(|m| m.role == "user") { m.content.push_str("\n/no_think"); }
+    }
     let mut body = json!({
         "model": ai.model,
         "messages": messages,
@@ -71,6 +93,9 @@ pub async fn chat(ai: &Ai, messages: &[Message], json_mode: bool, on_token: Opti
     });
     if json_mode {
         body["format"] = json!("json");
+    }
+    if thinking_model {
+        body["think"] = json!(false);
     }
     let c = client(ai.timeout);
     let resp = c.post(format!("{}/api/chat", ai.url)).json(&body).send().await
@@ -83,6 +108,7 @@ pub async fn chat(ai: &Ai, messages: &[Message], json_mode: bool, on_token: Opti
     let mut stream = resp.bytes_stream();
     let mut buf = Vec::<u8>::new();
     let mut out = String::new();
+    let mut thinking_chars = 0usize;
     while let Some(chunk) = stream.next().await {
         if ai.cancelled() {
             return Err(AppError::msg("Cancelled"));
@@ -96,6 +122,7 @@ pub async fn chat(ai: &Ai, messages: &[Message], json_mode: bool, on_token: Opti
             if let Some(e) = v["error"].as_str() {
                 return Err(AppError::msg(format!("Ollama: {e}")));
             }
+            if let Some(t) = v["message"]["thinking"].as_str() { thinking_chars += t.len(); }
             if let Some(t) = v["message"]["content"].as_str() {
                 if !t.is_empty() {
                     out.push_str(t);
@@ -108,9 +135,21 @@ pub async fn chat(ai: &Ai, messages: &[Message], json_mode: bool, on_token: Opti
                     output_tokens: v["eval_count"].as_u64().unwrap_or(0), prompt_tokens: v["prompt_eval_count"].as_u64().unwrap_or(0),
                     generation_ms: ns("eval_duration"), total_ms: ns("total_duration"), exact: v["eval_count"].is_u64(),
                 });
-                return Ok(out);
+                return finish(out, thinking_chars, v["done_reason"].as_str().unwrap_or(""), &ai.ctx);
             }
         }
+    }
+    finish(out, thinking_chars, "", &ai.ctx)
+}
+
+/// An answer that is only reasoning (or was cut off inside it) is reported as a clear error instead of an empty
+/// answer, so the user learns why and what to do.
+fn finish(out: String, thinking_chars: usize, done_reason: &str, ctx: &u32) -> AppResult<String> {
+    let visible = super::strip_think(&out);
+    if visible.trim().is_empty() && (thinking_chars > 0 || out.contains("<think>")) {
+        return Err(AppError::msg(format!(
+            "The model only produced its reasoning (\"thinking\") and no answer{}. Thinking models are slow and unreliable for writing code here; use a coding model such as qwen2.5-coder, or raise the context size (now {ctx} tokens) in Settings.",
+            if done_reason == "length" { ", because it ran out of room" } else { "" })));
     }
     Ok(out)
 }
@@ -157,4 +196,15 @@ pub async fn delete(url: &str, name: &str) -> AppResult<()> {
         return Err(AppError::msg(format!("Could not remove {name}: HTTP {}", r.status())));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reasoning_only_answers_are_reported() {
+        assert!(super::finish("<think>long reasoning".into(), 0, "length", &8192).unwrap_err().to_string().contains("ran out of room"));
+        assert!(super::finish(String::new(), 500, "stop", &8192).is_err());
+        assert_eq!(super::finish("```kotlin\nfun a() {}\n```".into(), 500, "stop", &8192).unwrap(), "```kotlin\nfun a() {}\n```");
+        assert_eq!(super::finish(String::new(), 0, "stop", &8192).unwrap(), "");
+    }
 }
