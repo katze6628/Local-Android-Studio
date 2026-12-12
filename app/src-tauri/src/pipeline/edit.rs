@@ -48,7 +48,8 @@ impl Engine {
         let row = self.db.project(project_id)?.ok_or_else(|| AppError::msg("Unknown project"))?;
         let dir = std::path::PathBuf::from(&row.path);
         let old = load_spec(&dir)?;
-        let ai = self.ai()?;
+        let ai = self.ai_for("analysis")?;
+        let code_ai = self.ai_for("code")?;
         self.stage("analysis", "running", "Planning the change");
         let screens: Vec<String> = old.screens.iter().map(|s| format!("{} ({}, {})", s.id, s.kind, s.title)).collect();
         // Errors of the most recent failed build, so "fix the build errors" works.
@@ -130,7 +131,7 @@ impl Engine {
             let baseline = baseline_screen(&spec, s);
             fallbacks.insert(rel.clone(), baseline.clone());
             self.log("implementation", format!("New screen {id}Screen"));
-            match self.implement_screen(&ai, &spec, id, &baseline).await {
+            match self.implement_screen(&code_ai, &spec, id, &baseline).await {
                 Ok((code, n, inc)) => {
                     safe_write(&inside(&dir, &rel)?, code.as_bytes())?;
                     reports.push(ScreenReport { id: id.clone(), title: s.title.clone(), source: "ai".into(), complete: inc.is_empty(), notes: [n, inc].concat() });
@@ -152,14 +153,18 @@ impl Engine {
             fallbacks.entry(rel.clone()).or_insert_with(|| current.clone());
             self.log("implementation", format!("Changing {id}Screen: {instructions}"));
             let msgs = vec![Message::system(prompts::SCREEN_SYSTEM), Message::user(prompts::edit_screen_user(&spec, id, &c, &current, instructions, request))];
-            let answer = self.ask(&ai, "implementation", msgs, false).await?;
+            let answer = self.ask(&code_ai, "implementation", msgs, false).await?;
             let r = check_screen(&spec, s, &extract_code(&answer, "kotlin"));
-            if r.problems.is_empty() {
+            let guard = crate::pipeline::repair::guard(&current, &r.code);
+            let removal_requested = { let q = format!("{request} {instructions}").to_lowercase(); ["remove", "delete", "without", "verwijder", "drop"].iter().any(|k| q.contains(k)) };
+            if r.problems.is_empty() && (guard.is_ok() || removal_requested) {
                 safe_write(&path, r.code.as_bytes())?;
                 changed.push(rel);
                 reports.push(ScreenReport { id: id.clone(), title: s.title.clone(), source: "ai".into(), complete: r.incomplete.is_empty(), notes: r.fixes });
             } else {
-                let n = format!("{id}Screen was not changed: the AI's version had problems ({})", r.problems.join(" "));
+                let why = if !r.problems.is_empty() { r.problems.join(" ") } else { guard.err().unwrap_or_default() };
+                let n = format!("{id}Screen was not changed: the AI's version had problems ({why})");
+                self.explain("implementation", "warning", format!("I didn't change the “{}” screen: the new version would have broken or removed parts of it.", s.title));
                 self.notice("implementation", n.clone());
                 notes.push(n);
                 reports.push(ScreenReport { id: id.clone(), title: s.title.clone(), source: "unchanged".into(), complete: true, notes: vec![] });

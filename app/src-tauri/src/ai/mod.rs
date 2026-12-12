@@ -58,6 +58,24 @@ pub struct Ai {
     pub ctx: u32,
     pub timeout: std::time::Duration,
     pub cancel: Arc<AtomicBool>,
+    /// Statistics of the last answer, when the provider reports them (Ollama: real token counts).
+    pub stats: Arc<std::sync::Mutex<Option<GenStats>>>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Default)]
+pub struct GenStats {
+    pub output_tokens: u64,
+    pub prompt_tokens: u64,
+    pub generation_ms: u64,
+    pub total_ms: u64,
+    /// true when the token count is reported by the server; false when estimated from characters
+    pub exact: bool,
+}
+
+impl GenStats {
+    pub fn tokens_per_second(&self) -> f64 {
+        if self.generation_ms == 0 { 0.0 } else { self.output_tokens as f64 / (self.generation_ms as f64 / 1000.0) }
+    }
 }
 
 pub type TokenFn<'a> = &'a (dyn Fn(&str) + Send + Sync);
@@ -76,8 +94,19 @@ impl Ai {
             ctx: s.context_size,
             timeout: std::time::Duration::from_secs(s.request_timeout_secs.max(30)),
             cancel,
+            stats: Default::default(),
         })
     }
+
+    /// The model for one stage: "analysis" (analysis + specification + planning), "code" (screens) or "fix" (repairs).
+    pub fn for_role(s: &Settings, role: &str, cancel: Arc<AtomicBool>) -> AppResult<Ai> {
+        let mut ai = Ai::from_settings(s, cancel)?;
+        let m = match role { "analysis" => &s.model_analysis, "code" => &s.model_code, "fix" => &s.model_fix, _ => &s.model };
+        if !m.trim().is_empty() { ai.model = m.trim().to_string(); }
+        Ok(ai)
+    }
+
+    pub fn last_stats(&self) -> Option<GenStats> { *self.stats.lock().unwrap() }
 
     pub fn cancelled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
 

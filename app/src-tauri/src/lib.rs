@@ -8,6 +8,7 @@ pub mod config;
 pub mod db;
 pub mod environment;
 pub mod error;
+pub mod explain;
 pub mod paths;
 pub mod pipeline;
 pub mod runner;

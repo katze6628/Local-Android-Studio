@@ -103,6 +103,11 @@ pub async fn chat(ai: &Ai, messages: &[Message], json_mode: bool, on_token: Opti
                 }
             }
             if v["done"].as_bool() == Some(true) {
+                let ns = |k: &str| v[k].as_u64().unwrap_or(0) / 1_000_000;
+                *ai.stats.lock().unwrap() = Some(super::GenStats {
+                    output_tokens: v["eval_count"].as_u64().unwrap_or(0), prompt_tokens: v["prompt_eval_count"].as_u64().unwrap_or(0),
+                    generation_ms: ns("eval_duration"), total_ms: ns("total_duration"), exact: v["eval_count"].is_u64(),
+                });
                 return Ok(out);
             }
         }
@@ -134,6 +139,15 @@ pub async fn pull(url: &str, name: &str, progress: &(dyn Fn(&str, u64, u64) + Se
         }
     }
     Ok(())
+}
+
+/// Memory used by loaded models (GET /api/ps): (name, total bytes, bytes in GPU memory).
+pub async fn loaded(url: &str) -> AppResult<Vec<(String, u64, u64)>> {
+    let c = client(Duration::from_secs(5));
+    let v: Value = c.get(format!("{url}/api/ps")).send().await?.error_for_status()?.json().await?;
+    Ok(v["models"].as_array().cloned().unwrap_or_default().iter().map(|m| (
+        m["name"].as_str().unwrap_or_default().to_string(), m["size"].as_u64().unwrap_or(0), m["size_vram"].as_u64().unwrap_or(0),
+    )).collect())
 }
 
 pub async fn delete(url: &str, name: &str) -> AppResult<()> {

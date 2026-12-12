@@ -7,12 +7,15 @@
 //!
 //! The final state is SUCCESS only when a valid, verified APK exists. Every fallback is reported.
 pub mod apk;
+pub mod benchmark;
 pub mod deliver;
 pub mod device;
 pub mod edit;
 pub mod gradle;
 pub mod history;
+pub mod project_check;
 pub mod prompts;
+pub mod repair;
 pub mod signing;
 
 use crate::ai::{extract_code, extract_json, Ai, Message};
@@ -104,6 +107,17 @@ pub struct BuildReport {
     pub errors: Vec<gradle::BuildError>,
     pub log_path: Option<String>,
     pub notes: Vec<String>,
+    /// Plain-language explanation when no APK was produced.
+    pub plain: Option<crate::explain::Plain>,
+    /// What was repaired automatically, in plain words.
+    pub repairs: Vec<String>,
+    pub repair_log: Vec<repair::RepairEntry>,
+    /// Project checks (navigation, resources, manifest, crash patterns) and APK-vs-spec checks.
+    pub project_checks: Vec<apk::Check>,
+    pub risks: Vec<project_check::Risk>,
+    pub quality: project_check::QualityLevel,
+    /// Model(s) that wrote and repaired the code.
+    pub model: String,
 }
 
 pub fn hash(s: &str) -> String {
@@ -116,6 +130,13 @@ impl Engine {
     }
     pub fn stage(&self, stage: &str, status: &str, message: impl Into<String>) {
         self.ev("stage", stage, status, message, Value::Null);
+        if let Some(p) = crate::explain::plain_stage(stage, status) {
+            self.explain(stage, status, p);
+        }
+    }
+    /// A message for the user in plain language (shown in the activity feed).
+    pub fn explain(&self, stage: &str, status: &str, message: impl Into<String>) {
+        self.ev("explain", stage, status, message, Value::Null);
     }
     pub fn log(&self, stage: &str, message: impl Into<String>) {
         self.ev("log", stage, "running", message, Value::Null);
@@ -124,13 +145,15 @@ impl Engine {
         self.ev("notice", stage, "warning", message, Value::Null);
     }
     pub fn cancelled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
-    fn check_cancel(&self) -> AppResult<()> {
+    pub(crate) fn check_cancel(&self) -> AppResult<()> {
         if self.cancelled() { Err(AppError::msg("Cancelled")) } else { Ok(()) }
     }
 
     pub fn ai(&self) -> AppResult<Ai> { Ai::from_settings(&self.settings, self.cancel.clone()) }
+    /// The model for a stage: "analysis", "code" or "fix" (Settings › AI › models per stage).
+    pub fn ai_for(&self, role: &str) -> AppResult<Ai> { Ai::for_role(&self.settings, role, self.cancel.clone()) }
 
-    async fn ask(&self, ai: &Ai, stage: &str, msgs: Vec<Message>, json: bool) -> AppResult<String> {
+    pub(crate) async fn ask(&self, ai: &Ai, stage: &str, msgs: Vec<Message>, json: bool) -> AppResult<String> {
         let me = self.clone();
         let st = stage.to_string();
         let cb = move |t: &str| me.ev("token", &st, "running", t, Value::Null);
@@ -152,7 +175,7 @@ impl Engine {
     // ------------------------------------------------------------------ stage 1 + 2
 
     pub async fn propose_spec(&self, prompt: &str, cfg: &UserConfig) -> AppResult<SpecProposal> {
-        let ai = self.ai()?;
+        let ai = self.ai_for("analysis")?;
         self.stage("analysis", "running", "Understanding the request");
         let analysis = self.ask_json(&ai, "analysis", vec![Message::system(prompts::ANALYSIS_SYSTEM), Message::user(prompt)]).await?;
         let questions: Vec<String> = analysis["questions"].as_array().map(|a| a.iter().filter_map(|q| q.as_str().map(String::from)).filter(|q| !q.trim().is_empty()).take(2).collect()).unwrap_or_default();
@@ -232,7 +255,7 @@ impl Engine {
         let mut reports: Vec<ScreenReport> = vec![];
         let mut fallbacks: HashMap<String, String> = HashMap::new();
         if use_ai {
-            let ai = self.ai()?;
+            let ai = self.ai_for("code")?;
             self.stage("implementation", "running", format!("Writing {} screens with {}", spec.screens.len(), ai.model));
             for (i, s) in spec.screens.iter().enumerate() {
                 self.check_cancel()?;
@@ -253,6 +276,7 @@ impl Engine {
                     Err(e) => {
                         if self.cancelled() { return Err(e); }
                         self.notice("implementation", format!("{}Screen: {e}. Using the standard implementation.", s.id));
+                        self.explain("implementation", "warning", format!("The AI couldn't write the “{}” screen well enough, so I'm using a ready-made version of it.", s.title));
                         reports.push(ScreenReport { id: s.id.clone(), title: s.title.clone(), source: "baseline-fallback".into(),
                             complete: baseline_is_complete(&s.kind), notes: vec![format!("AI implementation failed: {e}")] });
                     }
@@ -314,8 +338,54 @@ impl Engine {
         std::fs::create_dir_all(&logs_dir)?;
         let log_path = logs_dir.join(format!("build-{}.log", started.format("%Y%m%d-%H%M%S")));
 
-        let ai = if use_ai && s.auto_fix { self.ai().ok() } else { None };
+        let ai = if use_ai && s.auto_fix { self.ai_for("fix").ok() } else { None };
+        let model_used = if use_ai {
+            let mut m: Vec<String> = vec![self.settings.model.clone()];
+            for x in [&self.settings.model_code, &self.settings.model_fix] { if !x.is_empty() && !m.contains(x) { m.push(x.clone()); } }
+            m.join(" + ")
+        } else { String::new() };
         let limit = s.retry_limit.clamp(0, 10);
+        let mut rlog = repair::RepairLog::default();
+        let generated: HashMap<String, String> = crate::android::scaffold::generate(spec).files.into_iter().collect();
+
+        // ---- project checks before building (+ one repair round for likely crash patterns)
+        self.stage("validation", "running", "Checking navigation, resources, manifest and common crash patterns");
+        let mut pre = project_check::check_project(dir, spec);
+        if let Some(ai) = ai.as_ref() {
+            let mut risky: std::collections::BTreeMap<String, Vec<project_check::Risk>> = Default::default();
+            for r in &pre.risks { risky.entry(r.file.clone()).or_default().push(r.clone()); }
+            for (file, risks) in risky {
+                self.check_cancel()?;
+                let id = file.rsplit('/').next().unwrap_or("").trim_end_matches("Screen.kt").to_string();
+                let Some(screen) = spec.screen(&id) else { continue };
+                let Ok(path) = inside(dir, &file) else { continue };
+                let current = std::fs::read_to_string(&path).unwrap_or_default();
+                let issues: String = risks.iter().map(|r| format!("line {}: {}\n", r.line, r.detail)).collect();
+                self.explain("validation", "running", format!("{} I'm making it safer.", risks[0].plain));
+                let msgs = vec![Message::system(prompts::FIX_SYSTEM), Message::user(prompts::fix_user(&file,
+                    &format!("These are not compiler errors but patterns that crash at runtime. Make them safe (use firstOrNull/toIntOrNull/?.let, check isEmpty() before dividing by size, no !!):\n{issues}"),
+                    &current, &contract(spec)))];
+                if let Ok(answer) = self.ask(ai, "validation", msgs, false).await {
+                    let r = check_screen(spec, screen, &extract_code(&answer, "kotlin"));
+                    let new_risks = project_check::runtime_risks(&file, &screen.title, &crate::android::kotlin_check::strip_strings_and_comments(&r.code), spec.permissions.iter().any(|p| p.ends_with("INTERNET")));
+                    let ok = r.problems.is_empty() && repair::guard(&current, &r.code).is_ok() && new_risks.len() < risks.len();
+                    rlog.add(repair::RepairEntry { attempt: 0, file: file.clone(), area: crate::explain::area(&file, Some(spec)), errors: risks.len(),
+                        causes: risks.iter().map(|r| r.kind.clone()).collect(), action: if ok { "fixed".into() } else { "rejected".into() },
+                        detail: if ok { "runtime-risk patterns made safe".into() } else { "proposed change was not safer or removed features".into() },
+                        plain: if ok { format!("Made {} safer.", crate::explain::area(&file, Some(spec))) } else { String::new() } });
+                    if ok { safe_write(&path, r.code.as_bytes())?; }
+                }
+            }
+            pre = project_check::check_project(dir, spec);
+        }
+        for c in &pre.checks { self.log("validation", format!("[{}] {} {}", c.status, c.name, c.detail)); }
+        for r in &pre.risks { self.log("validation", format!("[risk] {}:{} {}", r.file, r.line, r.detail)); }
+        if !pre.unreachable.is_empty() {
+            self.explain("validation", "warning", format!("Some screens can't be reached from the start screen yet: {}.", pre.unreachable.join(", ")));
+        }
+        self.stage("validation", if pre.has_failures() || !pre.risks.is_empty() { "warning" } else { "ok" },
+            format!("{} checks, {} possible crash pattern(s)", pre.checks.len(), pre.risks.len()));
+
         let outcome = loop {
             self.check_cancel()?;
             attempts += 1;
@@ -331,46 +401,84 @@ impl Engine {
             }
             if outcome.cancelled { return Err(AppError::msg("Cancelled")); }
             self.stage("build", "failed", outcome.summary.clone());
-            let can_fix = ai.is_some() && outcome.category == Some(gradle::Category::Code) && attempts <= limit;
+            let can_fix = outcome.category == Some(gradle::Category::Code) && attempts <= limit;
+            if outcome.category == Some(gradle::Category::Code) {
+                for line in crate::explain::plain_errors(&outcome.errors, Some(spec), can_fix) { self.explain("fix", "running", line); }
+            } else {
+                let p = crate::explain::plain_failure(outcome.category.as_ref(), attempts, &outcome.errors, Some(spec), outcome.timed_out);
+                self.explain("build", "failed", format!("{} {}", p.title, p.explanation));
+            }
             if !can_fix {
                 if outcome.category == Some(gradle::Category::Code) && attempts > limit {
                     notes.push(format!("Stopped after {attempts} build attempts (retry limit {limit})."));
                 }
                 break outcome;
             }
-            // targeted fixes per file
             self.stage("fix", "running", format!("{} errors in {} files", outcome.errors.len(), outcome.errors_by_file().len()));
             let c = contract(spec);
             let mut changed_any = false;
             for (file, errs) in outcome.errors_by_file() {
                 self.check_cancel()?;
                 let Ok(path) = inside(dir, &file) else { continue };
-                let is_screen = file.contains("/ui/screens/") && file.ends_with("Screen.kt");
-                let screen_id = file.rsplit('/').next().unwrap_or("").trim_end_matches("Screen.kt").to_string();
-                let n = per_file_attempts.entry(file.clone()).or_insert(0);
-                *n += 1;
+                let area = crate::explain::area(&file, Some(spec));
+                let (diagnosis, causes) = repair::diagnose(&errs);
+                let causes_s: Vec<String> = causes.iter().map(|c| format!("{c:?}")).collect();
                 let current = std::fs::read_to_string(&path).unwrap_or_default();
-                if !is_screen || spec.screen(&screen_id).is_none() {
-                    self.notice("fix", format!("Error in generated file {file}: {}", errs[0].message));
+                let entry = |action: &str, detail: String, plain: String| repair::RepairEntry {
+                    attempt: attempts, file: file.clone(), area: area.clone(), errors: errs.len(), causes: causes_s.clone(), action: action.into(), detail, plain };
+
+                // Generated files are restored from the specification (e.g. after a hand edit broke them).
+                if let Some(gen) = generated.get(&file) {
+                    if gen != &current {
+                        safe_write(&path, gen.as_bytes())?;
+                        changed_any = true;
+                        rlog.add(entry("regenerated", "restored the generated version of this file".into(), format!("Restored {area} to its standard version.")));
+                    } else {
+                        rlog.add(entry("failed", format!("error in an unchanged generated file: {}", errs[0].message), String::new()));
+                        self.notice("fix", format!("Error in generated file {file}: {}", errs[0].message));
+                    }
                     continue;
                 }
-                let give_up = *n > 3;
+                let is_screen = file.contains("/ui/screens/") && file.ends_with("Screen.kt");
+                let screen_id = file.rsplit('/').next().unwrap_or("").trim_end_matches("Screen.kt").to_string();
+                let screen = if is_screen { spec.screen(&screen_id) } else { None };
+                let editable = screen.is_some() || (crate::security::allowed_project_file(&file) && file.ends_with(".kt"));
+                if ai.is_none() || !editable {
+                    rlog.add(entry("skipped", "no automatic repair available for this file".into(), String::new()));
+                    continue;
+                }
+                let n = per_file_attempts.entry(file.clone()).or_insert(0);
+                *n += 1;
                 let mut fixed: Option<String> = None;
-                if !give_up {
-                    let err_text: String = errs.iter().take(25).map(|e| format!("line {}: {}\n", e.line.unwrap_or(0), e.message)).collect();
-                    self.log("fix", format!("Asking the AI to fix {} error(s) in {screen_id}Screen", errs.len()));
-                    let msgs = vec![Message::system(prompts::FIX_SYSTEM), Message::user(prompts::fix_user(&file, &err_text, &current, &c))];
+                if *n <= 3 {
+                    self.log("fix", format!("Diagnosis for {file}: {}", causes_s.join(", ")));
+                    let msgs = vec![Message::system(prompts::FIX_SYSTEM), Message::user(prompts::fix_user(&file, &diagnosis, &current, &c))];
                     match self.ask(ai.as_ref().unwrap(), "fix", msgs, false).await {
                         Ok(answer) => {
-                            let r = check_screen(spec, spec.screen(&screen_id).unwrap(), &extract_code(&answer, "kotlin"));
-                            let h = hash(&r.code);
-                            if r.code == current || seen.contains(&h) {
-                                self.log("fix", format!("{screen_id}Screen: the AI proposed a correction that was already tried; not applying it again."));
-                            } else if !r.problems.is_empty() {
-                                self.log("fix", format!("{screen_id}Screen: correction rejected ({})", r.problems.join(" ")));
+                            let code = extract_code(&answer, "kotlin");
+                            let (code, problems) = match screen {
+                                Some(sc) => { let r = check_screen(spec, sc, &code); (r.code, r.problems) }
+                                None => {
+                                    // helper file: keep its package line, check balance only
+                                    let (cu, pa) = crate::android::kotlin_check::brace_balance(&code);
+                                    let pkg = current.lines().find(|l| l.starts_with("package ")).unwrap_or("").to_string();
+                                    let body = if code.contains("package ") || pkg.is_empty() { code.clone() } else { format!("{pkg}\n\n{code}") };
+                                    (body, if cu != 0 || pa != 0 { vec!["unbalanced brackets".to_string()] } else { vec![] })
+                                }
+                            };
+                            let h = hash(&code);
+                            if code == current || seen.contains(&h) {
+                                rlog.add(entry("repeated", "the AI proposed a correction that was already tried; not applied again".into(), String::new()));
+                                self.log("fix", format!("{file}: correction already tried; not applying it again."));
+                            } else if !problems.is_empty() {
+                                rlog.add(entry("rejected", format!("correction rejected: {}", problems.join(" ")), String::new()));
+                            } else if let Err(why) = repair::guard(&current, &code) {
+                                rlog.add(entry("rejected", format!("correction rejected: {why}"), String::new()));
+                                self.log("fix", format!("{file}: correction rejected — {why}"));
+                                self.explain("fix", "running", format!("A proposed repair for {area} would have removed features, so I didn't use it."));
                             } else {
                                 seen.insert(h);
-                                fixed = Some(r.code);
+                                fixed = Some(code);
                             }
                         }
                         Err(e) => { if self.cancelled() { return Err(e); } self.notice("fix", format!("AI error: {e}")); }
@@ -378,7 +486,11 @@ impl Engine {
                 }
                 seen.insert(hash(&current));
                 match fixed {
-                    Some(code) => { safe_write(&path, code.as_bytes())?; changed_any = true; }
+                    Some(code) => {
+                        safe_write(&path, code.as_bytes())?;
+                        changed_any = true;
+                        rlog.add(entry("fixed", format!("AI correction applied ({})", causes_s.join(", ")), format!("Repaired {area}.")));
+                    }
                     None => {
                         if let Some(fb) = fallbacks.remove(&file) {
                             if fb != current {
@@ -386,10 +498,12 @@ impl Engine {
                                 changed_any = true;
                                 let msg = format!("{screen_id}Screen: the AI version did not compile; restored the previous working version.");
                                 self.notice("fix", msg.clone());
+                                self.explain("fix", "warning", format!("The AI's version of {area} kept failing, so I put back the last working version."));
                                 notes.push(msg);
+                                rlog.add(entry("restored", "restored the last working version".into(), format!("Restored the last working version of {area}.")));
                                 if let Some(r) = reports.iter_mut().find(|r| r.id == screen_id) {
                                     r.source = "baseline-fallback".into();
-                                    r.complete = baseline_is_complete(&spec.screen(&screen_id).unwrap().kind);
+                                    r.complete = spec.screen(&screen_id).map(|x| baseline_is_complete(&x.kind)).unwrap_or(false);
                                     r.notes.push("AI version did not compile; standard/previous version used".into());
                                 }
                             }
@@ -405,6 +519,7 @@ impl Engine {
             self.stage("fix", "ok", "Corrections applied; rebuilding");
             let _ = history::commit(dir, s, &format!("Automatic build fix (attempt {attempts})")).await;
         };
+        rlog.save(dir);
 
         let duration = t0.elapsed().as_millis();
         let mut report = BuildReport {
@@ -412,7 +527,13 @@ impl Engine {
             message: outcome.summary.clone(), attempts, delivery: None, validation: None, screens: reports.clone(),
             features: feature_report(spec, &reports), tests: vec![], errors: outcome.errors.clone(),
             log_path: Some(log_path.to_string_lossy().into()), notes: notes.clone(),
+            plain: None, repairs: rlog.summary(), repair_log: rlog.entries.clone(),
+            project_checks: pre.checks.clone(), risks: pre.risks.clone(),
+            quality: project_check::quality_level(outcome.success, false, None, None), model: model_used.clone(),
         };
+        let ai_screens = reports.iter().filter(|r| r.source == "ai").count() as i64;
+        let fb_screens = reports.iter().filter(|r| r.source == "baseline-fallback").count() as i64;
+        let fix_rounds = attempts.saturating_sub(1) as i64;
         let mut row = BuildRow {
             id: build_id, project_id: project_id.into(), project_name: spec.name.clone(), started: started.to_rfc3339(),
             finished: Some(chrono::Local::now().to_rfc3339()), duration_ms: duration as i64, build_type: build_type.into(), status: "FAILED".into(),
@@ -426,7 +547,9 @@ impl Engine {
                 let p = out.join("build-failed.log");
                 if safe_write(&p, full_log.as_bytes()).is_ok() { report.log_path = Some(p.to_string_lossy().into()); row.log_path = report.log_path.clone(); }
             }
+            report.plain = Some(crate::explain::plain_failure(outcome.category.as_ref(), attempts, &outcome.errors, Some(spec), outcome.timed_out));
             self.db.insert_build(&row)?;
+            self.db.set_build_model(&row.id, &model_used, ai_screens, fb_screens, fix_rounds)?;
             self.db.set_project_status(project_id, "FAILED", None)?;
             self.ev("done", "build", "failed", outcome.summary.clone(), serde_json::to_value(&report)?);
             return Ok(report);
@@ -454,7 +577,10 @@ impl Engine {
         report.tests.push(apk::Check { name: "Manual device testing".into(), status: "skipped".into(), detail: "Not performed".into() });
 
         self.stage("apk", "running", "Validating the APK with Android build tools");
-        let v = apk::validate(&built, &spec.package, s).await;
+        let mut v = apk::validate(&built, &spec.package, s).await;
+        let spec_checks = project_check::check_apk_against_spec(&v.info, spec);
+        if spec_checks.iter().any(|c| c.status == "failed") { v.valid = false; }
+        v.checks.extend(spec_checks);
         for c in &v.checks { self.log("apk", format!("[{}] {} {}", c.status, c.name, c.detail)); }
         report.validation = Some(v.clone());
         row.validation = serde_json::to_value(&v)?;
@@ -463,8 +589,15 @@ impl Engine {
                 .map(|c| format!("{}: {}", c.name, c.detail)).collect();
             report.message = format!("The build produced a file, but it could not be verified as a valid APK:\n{}", failed.join("\n"));
             self.stage("apk", "failed", report.message.clone());
+            report.plain = Some(crate::explain::Plain {
+                title: "The app file could not be confirmed as a valid Android app".into(),
+                explanation: "The app was built, but the final checks of the app file did not pass, so I'm not offering it for download. This is usually caused by incomplete Android tools.".into(),
+                what_you_can_do: vec!["Run ./setup-check.sh to check the Android tools, then press “Try again”.".into()],
+            });
+            report.quality = project_check::quality_level(true, false, None, None);
             row.message = report.message.clone();
             self.db.insert_build(&row)?;
+            self.db.set_build_model(&row.id, &model_used, ai_screens, fb_screens, fix_rounds)?;
             self.db.set_project_status(project_id, "FAILED", None)?;
             self.ev("done", "apk", "failed", report.message.clone(), serde_json::to_value(&report)?);
             return Ok(report);
@@ -479,6 +612,9 @@ impl Engine {
         row.log_path = Some(d.build_log.clone());
         row.message = "Valid APK produced and verified".into();
         self.db.insert_build(&row)?;
+        self.db.set_build_model(&row.id, &model_used, ai_screens, fb_screens, fix_rounds)?;
+        let unit = report.tests.iter().find(|t| t.name == "Unit tests").and_then(|t| match t.status.as_str() { "passed" => Some(true), "failed" => Some(false), _ => None });
+        report.quality = project_check::quality_level(true, true, unit, None);
         self.db.set_project_status(project_id, "SUCCESS", Some(&d.apk_path))?;
         report.status = "SUCCESS".into();
         report.message = format!("{} is ready: {}", d.app_name, d.apk_file);

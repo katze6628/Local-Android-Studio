@@ -52,6 +52,7 @@ pub async fn chat(ai: &Ai, messages: &[Message], json_mode: bool, on_token: Opti
         let t = resp.text().await.unwrap_or_default();
         return Err(AppError::msg(format!("AI server answered HTTP {code}: {t}")));
     }
+    let start = std::time::Instant::now();
     let mut stream = resp.bytes_stream();
     let mut buf = Vec::<u8>::new();
     let mut out = String::new();
@@ -65,7 +66,10 @@ pub async fn chat(ai: &Ai, messages: &[Message], json_mode: bool, on_token: Opti
             let line = String::from_utf8_lossy(&line);
             let Some(data) = line.trim().strip_prefix("data:") else { continue };
             let data = data.trim();
-            if data == "[DONE]" { return Ok(out); }
+            if data == "[DONE]" {
+                record_estimate(ai, &out, start);
+                return Ok(out);
+            }
             let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
             if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
                 out.push_str(t);
@@ -73,5 +77,12 @@ pub async fn chat(ai: &Ai, messages: &[Message], json_mode: bool, on_token: Opti
             }
         }
     }
+    record_estimate(ai, &out, start);
     Ok(out)
+}
+
+/// OpenAI-compatible streams do not always report token counts: estimate ≈ 4 characters per token.
+fn record_estimate(ai: &Ai, out: &str, start: std::time::Instant) {
+    let ms = start.elapsed().as_millis() as u64;
+    *ai.stats.lock().unwrap() = Some(super::GenStats { output_tokens: (out.chars().count() as u64 / 4).max(1), prompt_tokens: 0, generation_ms: ms, total_ms: ms, exact: false });
 }

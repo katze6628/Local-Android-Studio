@@ -86,6 +86,20 @@ fn generation_fix_loop_validation_and_modification() {
     assert!(v.checks.iter().any(|c| c.name.starts_with("Inspected with aapt2") && c.status == "skipped"));
     assert!(v.checks.iter().any(|c| c.name == "Valid ZIP archive" && c.status == "passed"));
     assert!(report.delivery.is_none(), "an unverified file must never be delivered as the APK");
+    // self-repair: diagnosed, logged, explained in plain language
+    let fixed = report.repair_log.iter().find(|e| e.action == "fixed" && e.file.ends_with("DashboardScreen.kt")).expect("repair logged");
+    assert!(fixed.causes.contains(&"UnknownName".to_string()), "{:?}", fixed.causes);
+    assert!(report.repairs.iter().any(|r| r.contains("Dashboard") && r.contains("repaired")), "{:?}", report.repairs);
+    assert!(dir.join(".las/repair-log.json").exists());
+    let plain: Vec<String> = events.lock().unwrap().iter().filter(|e| e.kind == "explain").map(|e| e.message.clone()).collect();
+    assert!(plain.iter().any(|m| m.contains("“Dashboard” screen uses something that doesn't exist")), "{plain:?}");
+    assert!(plain.iter().all(|m| !m.contains("Unresolved") && !m.contains(".kt")), "{plain:?}");
+    // reliability checks ran; the unverifiable file is reported as "compiled", not as verified
+    assert!(report.project_checks.iter().any(|c| c.name.starts_with("Every screen can be reached") && c.status == "passed"));
+    assert_eq!(report.quality.level, "compiled");
+    assert_eq!(report.model, "mock-coder:7b");
+    let stats = eng.db.model_stats().unwrap();
+    assert_eq!(stats[0]["model"], "mock-coder:7b");
     // persistence layer and project files exist
     for f in ["app/build.gradle.kts", "gradlew", "app/src/main/java/com/example/todotest/data/TaskRepository.kt", ".las/spec.json", ".git"] {
         assert!(dir.join(f).exists(), "missing {f}");

@@ -16,6 +16,10 @@ pub struct Settings {
     // AI
     pub provider: String, // ollama | lmstudio | openai
     pub model: String,
+    /// Optional separate models per stage (empty = use `model`). Same provider.
+    pub model_analysis: String,
+    pub model_code: String,
+    pub model_fix: String,
     pub ollama_url: String,
     pub lmstudio_url: String,
     pub openai_url: String,
@@ -53,6 +57,9 @@ impl Default for Settings {
             builds_dir: paths::default_builds_dir(),
             provider: "ollama".into(),
             model: String::new(),
+            model_analysis: String::new(),
+            model_code: String::new(),
+            model_fix: String::new(),
             ollama_url: "http://127.0.0.1:11434".into(),
             lmstudio_url: "http://127.0.0.1:1234/v1".into(),
             openai_url: "http://127.0.0.1:8080/v1".into(),

@@ -62,8 +62,18 @@ impl Db {
                apk_path TEXT, apk_size INTEGER NOT NULL DEFAULT 0, log_path TEXT,
                validation TEXT NOT NULL DEFAULT '{}', attempts INTEGER NOT NULL DEFAULT 0,
                message TEXT NOT NULL DEFAULT '');
-             CREATE INDEX IF NOT EXISTS builds_project ON builds(project_id);",
+             CREATE INDEX IF NOT EXISTS builds_project ON builds(project_id);
+             CREATE TABLE IF NOT EXISTS model_benchmarks(
+               id TEXT PRIMARY KEY, model TEXT NOT NULL, provider TEXT NOT NULL, created TEXT NOT NULL, result TEXT NOT NULL);",
         )?;
+        // v0.2 columns (added to existing databases without losing data)
+        let cols: Vec<String> = c.prepare("PRAGMA table_info(builds)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<_, _>>()?;
+        for (name, def) in [("model", "TEXT NOT NULL DEFAULT ''"), ("ai_screens", "INTEGER NOT NULL DEFAULT 0"),
+                            ("fallback_screens", "INTEGER NOT NULL DEFAULT 0"), ("fix_rounds", "INTEGER NOT NULL DEFAULT 0")] {
+            if !cols.iter().any(|c| c == name) {
+                c.execute(&format!("ALTER TABLE builds ADD COLUMN {name} {def}"), [])?;
+            }
+        }
         Ok(Db(Mutex::new(c)))
     }
 
@@ -144,6 +154,57 @@ impl Db {
         Ok(rows)
     }
 
+    /// Record which model(s) produced a build and how well it went (for model statistics).
+    pub fn set_build_model(&self, build_id: &str, model: &str, ai_screens: i64, fallback_screens: i64, fix_rounds: i64) -> AppResult<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("UPDATE builds SET model=?2, ai_screens=?3, fallback_screens=?4, fix_rounds=?5 WHERE id=?1",
+            params![build_id, model, ai_screens, fallback_screens, fix_rounds])?;
+        Ok(())
+    }
+
+    /// Real-world statistics per model from all builds that used AI.
+    pub fn model_stats(&self) -> AppResult<Vec<serde_json::Value>> {
+        let c = self.0.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT model, COUNT(*), SUM(status='SUCCESS'), AVG(attempts), AVG(duration_ms), SUM(ai_screens), SUM(fallback_screens), AVG(fix_rounds)
+             FROM builds WHERE model <> '' GROUP BY model ORDER BY COUNT(*) DESC")?;
+        let rows = st.query_map([], |r| {
+            let builds: i64 = r.get(1)?;
+            let ok: i64 = r.get::<_, Option<i64>>(2)?.unwrap_or(0);
+            let ai: i64 = r.get::<_, Option<i64>>(5)?.unwrap_or(0);
+            let fb: i64 = r.get::<_, Option<i64>>(6)?.unwrap_or(0);
+            Ok(serde_json::json!({
+                "model": r.get::<_, String>(0)?, "builds": builds, "successful": ok,
+                "success_rate": if builds > 0 { ok as f64 / builds as f64 } else { 0.0 },
+                "avg_attempts": r.get::<_, Option<f64>>(3)?.unwrap_or(0.0), "avg_duration_ms": r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
+                "ai_screens": ai, "fallback_screens": fb,
+                "ai_screen_rate": if ai + fb > 0 { ai as f64 / (ai + fb) as f64 } else { 0.0 },
+                "avg_fix_rounds": r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+            }))
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn save_benchmark(&self, model: &str, provider: &str, result: &serde_json::Value) -> AppResult<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("INSERT INTO model_benchmarks(id, model, provider, created, result) VALUES(?1,?2,?3,?4,?5)",
+            params![uuid::Uuid::new_v4().to_string(), model, provider, chrono::Local::now().to_rfc3339(), result.to_string()])?;
+        Ok(())
+    }
+
+    /// Latest benchmark per model.
+    pub fn benchmarks(&self) -> AppResult<Vec<serde_json::Value>> {
+        let c = self.0.lock().unwrap();
+        let mut st = c.prepare("SELECT model, provider, created, result FROM model_benchmarks b
+            WHERE created = (SELECT MAX(created) FROM model_benchmarks WHERE model = b.model) ORDER BY created DESC")?;
+        let rows = st.query_map([], |r| {
+            let res: String = r.get(3)?;
+            Ok(serde_json::json!({"model": r.get::<_, String>(0)?, "provider": r.get::<_, String>(1)?, "created": r.get::<_, String>(2)?,
+                "result": serde_json::from_str::<serde_json::Value>(&res).unwrap_or_default()}))
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn stats(&self) -> AppResult<serde_json::Value> {
         let c = self.0.lock().unwrap();
         let n = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
@@ -173,5 +234,19 @@ mod tests {
         db.set_project_status("1", "SUCCESS", Some("/a.apk")).unwrap();
         assert_eq!(db.project("1").unwrap().unwrap().last_apk.as_deref(), Some("/a.apk"));
         assert_eq!(db.stats().unwrap()["projects"], 1);
+        let b = BuildRow { id: "b1".into(), project_id: "1".into(), project_name: String::new(), started: "s".into(), finished: None, duration_ms: 1000,
+            build_type: "debug".into(), status: "SUCCESS".into(), apk_path: None, apk_size: 0, log_path: None, validation: serde_json::json!({}), attempts: 2, message: String::new() };
+        db.insert_build(&b).unwrap();
+        db.set_build_model("b1", "m:7b", 3, 1, 1).unwrap();
+        let st = db.model_stats().unwrap();
+        assert_eq!(st[0]["model"], "m:7b");
+        assert_eq!(st[0]["success_rate"], 1.0);
+        assert_eq!(st[0]["ai_screen_rate"], 0.75);
+        db.save_benchmark("m:7b", "ollama", &serde_json::json!({"score": 70})).unwrap();
+        assert_eq!(db.benchmarks().unwrap()[0]["result"]["score"], 70);
+        // reopening an existing database keeps working (migration is idempotent)
+        drop(db);
+        let db = Db::open(&d.path().join("t.sqlite")).unwrap();
+        assert_eq!(db.model_stats().unwrap().len(), 1);
     }
 }
