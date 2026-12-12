@@ -19,6 +19,12 @@
 * **Verifiable builds**: every delivered app gets an **SBOM.md** (all components with versions and licences, all
   FOSS) and the **APK's SHA-256**, shown on the result screen. CI proves the generated apps are **reproducible**:
   building the same source twice from different folders yields the same APK apart from the signature.
+* **Hardening & verifiable builds**: minimal attack surface (only the start activity exported, empty taskAffinity,
+  cleartext traffic off, network security config, tapjacking filter), incognito keyboard, data key in the StrongBox
+  chip when available, R8 on release builds (shrink + strip all logging), an **SBOM.md** and the **APK SHA-256** per
+  build, **reproducible builds** (verified in CI), a pinned Gradle distribution checksum, and a **privacy & security
+  score** (A–F) on the result screen. Each generated app is a complete FOSS project with an MIT licence and
+  F-Droid/fastlane metadata.
 * Thinking models (Qwen3, DeepSeek-R1) no longer produce empty screens; game requests are told honestly that games
   are not supported yet.
 

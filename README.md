@@ -124,6 +124,7 @@ Before planning, the **App Configuration Studio** on the Create page decides how
 | Navigation | Bottom navigation, Drawer, Tabs, Rail, None | |
 | Tests | Unit tests, UI tests | |
 | Extra functionality | Offline support (always on), Dark mode | API integrations, Multiple languages |
+| Security & privacy | Encrypted storage, no backups, no internet, erase button, privacy report, minimal attack surface, incognito keyboard, app lock (PIN / PIN + fingerprint), block screenshots, erase/duress PIN | — |
 
 * **Beginner Mode** picks the recommended settings automatically (and explains each choice); **Advanced Mode** gives
   full control. Every option shows its **pros and cons**.
@@ -136,6 +137,28 @@ Before planning, the **App Configuration Studio** on the Create page decides how
   configuration"** verifies minSdk, navigation, ViewModels, storage, tests, Kotlin-only and Compose-only after
   generation. The studio is also available in the plan review (with the real number of main screens) and in the
   template dialog.
+
+### Security, privacy and verifiable builds
+
+Generated apps are private and hardened by default, in the spirit of tools like GrapheneOS:
+
+* **Encrypted storage** — AES-256-GCM with a key created in the Android Keystore, in the **StrongBox** security
+  chip when the phone has one (e.g. Pixel's Titan M2). The key never leaves the device.
+* **No internet, no backups, no trackers** — the network permission is removed (also any a library adds), data is
+  excluded from cloud backups and device transfer, and the finished APK is scanned for 20 tracker/ads/Google Play
+  Services signatures.
+* **App lock** — optional PIN (PBKDF2, waiting times that survive restarts) or PIN + strong fingerprint; the app
+  locks whenever it leaves the screen. Optional erase-after-10-wrong-PINs and a **duress PIN** that silently wipes.
+* **Hardening** — only the start activity is exported, empty taskAffinity (no StrandHogg), cleartext traffic off,
+  a network security config, tapjacking filtering, an incognito keyboard, screenshot blocking, and R8 on release
+  builds that shrinks the app and strips every log call.
+* **Verifiable** — every build ships an **SBOM.md** (all FOSS components) and the **APK's SHA-256**; builds are
+  **reproducible** (same source → same APK, checked in CI) and the Gradle distribution checksum is pinned. Each
+  app also gets a **privacy & security score** (A–F) on the result screen, counting only protections that are
+  actually present and verified.
+
+Every generated app is a complete, publishable FOSS project: an MIT `LICENSE`, F-Droid/fastlane metadata and a
+README with build and verify instructions.
 
 ## How generation works
 
