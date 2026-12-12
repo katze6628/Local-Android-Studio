@@ -33,6 +33,7 @@ export interface Settings {
   editor_font_size: number;
   editor_theme: string;
   autosave: boolean;
+  default_tech?: TechConfig | null;
 }
 
 export interface ModelInfo {

@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { CheckCircle2, FolderOpen, Save, XCircle } from "lucide-react";
 import { api, errorText } from "../lib/api";
+import ConfigStudio from "../components/ConfigStudio";
 import { bytes, ANDROID_VERSIONS } from "../lib/format";
 import type { Settings, SystemInfo, ToolCheck } from "../lib/types";
 import { Spinner, useToast } from "../components/ui";
 
-const SECTIONS = ["General", "AI", "Android", "Build", "Editor", "System"] as const;
+const SECTIONS = ["General", "AI", "Android", "Build", "Security", "Editor", "System"] as const;
 
 export default function SettingsPage({ settings, onSaved }: { settings: Settings | null; onSaved: (s: Settings) => void }) {
   const toast = useToast();
@@ -75,6 +76,10 @@ export default function SettingsPage({ settings, onSaved }: { settings: Settings
             <label className="check"><input type="checkbox" checked={s.sandbox_builds} onChange={(e) => set({ sandbox_builds: e.target.checked })} />Run Gradle in a bubblewrap sandbox (only the project, ~/.gradle and the builds folder are writable)</label>
             <label className="check"><input type="checkbox" checked={s.offline_gradle} onChange={(e) => set({ offline_gradle: e.target.checked })} />Offline builds (--offline; needs dependencies cached by an earlier build)</label>
             <p className="hint">Signing for release builds is configured per app (My Applications › app › Signing).</p>
+          </>}
+          {sec === "Security" && <>
+            <p className="muted">The security &amp; privacy defaults for every new app. You can still change them per app in the App Configuration Studio. Leave on the recommended settings if unsure.</p>
+            <ConfigStudio value={s.default_tech ?? null} onChange={(t) => set({ default_tech: t })} />
           </>}
           {sec === "Editor" && <>
             <div className="field"><label>Font</label><input className="input mono" value={s.editor_font} onChange={(e) => set({ editor_font: e.target.value })} /></div>

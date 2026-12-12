@@ -46,6 +46,8 @@ pub struct Settings {
     pub editor_font_size: u32,
     pub editor_theme: String,
     pub autosave: bool,
+    /// Default security & privacy configuration applied to new apps (None = the studio's recommended defaults).
+    pub default_tech: Option<crate::android::techconfig::TechConfig>,
 }
 
 impl Default for Settings {
@@ -83,6 +85,7 @@ impl Default for Settings {
             editor_font_size: 14,
             editor_theme: "vs-dark".into(),
             autosave: true,
+            default_tech: None,
         }
     }
 }

@@ -52,13 +52,13 @@ export default function Create({ nav, settings, initialSpec }: { nav: Nav; setti
   const [proposal, setProposal] = useState<SpecProposal | null>(initialSpec ? { spec: initialSpec, notes: [], questions: [], analysis: null } : null);
   const [answers, setAnswers] = useState("");
   const [buildType, setBuildType] = useState("debug");
-  const [tech, setTech] = useState<TechConfig | null>(null);
+  const [tech, setTech] = useState<TechConfig | null>(settings?.default_tech ?? null);
   const [techOk, setTechOk] = useState(true);
   const specState = useJob(specJob);
   const genState = useJob(genJob);
 
   useEffect(() => { api.designStyles().then(setStyles).catch(() => {}); }, []);
-  useEffect(() => { if (settings) { setCfg((c) => ({ ...c, min_sdk: settings.default_min_sdk, target_sdk: settings.default_target_sdk })); setBuildType(settings.default_build_type); } }, [settings]);
+  useEffect(() => { if (settings) { setCfg((c) => ({ ...c, min_sdk: settings.default_min_sdk, target_sdk: settings.default_target_sdk })); setBuildType(settings.default_build_type); if (settings.default_tech) setTech((t) => t ?? settings.default_tech!); } }, [settings]);
   useEffect(() => {
     const st = styles.find((s) => s.id === cfg.design_style);
     if (st) setTokens({ ...st.tokens });
