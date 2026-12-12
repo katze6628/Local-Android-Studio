@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0 — 2026-12-12 — More complex apps & App Configuration Studio
+
+* **App Configuration Studio** (Create page, plan review, template dialog): choose programming language, UI
+  framework, data storage, architecture, minimum Android version, design, navigation, tests and extra
+  functionality before generating. **Beginner Mode** picks proven settings automatically and explains why;
+  **Advanced Mode** gives full control. Every option shows its pros and cons. A live compatibility check shows
+  errors (block generation), warnings and tips. Configurations are saved as **profiles** (three built-in, any number
+  of your own). Options that are not implemented yet (Java, XML Views, Room, SQLite, DataStore, Clean Architecture,
+  API integrations, multiple languages) are visible but cannot be chosen.
+* The configuration really changes the generated project: drawer and tab navigation (new), MVVM with a ViewModel per
+  entity, memory-only storage, switchable unit and UI tests, a generated Compose **UI test** that opens every main
+  screen, dark mode on/off, minimum SDK. The AI receives the configuration as rules; screens that break them are
+  repaired or replaced, and the check "Project matches the chosen configuration" verifies the result.
+  CLI: `--config "<profile>,key=value,…"` and `cli config`.
+* **Choice fields and relations**: categories, priorities and statuses as fixed options (chips, filters,
+  statistics); items that belong to another item (time entry → project, cart line → product, message →
+  conversation) with a picker, the related name in lists and "linked items" on detail screens.
+* **Sorting** in every list (newest, oldest, A–Z, by date, by number, by choice).
+* **Runs on a device in CI**: every template and five configuration variants are installed on an Android emulator,
+  started, driven with random input and tested with the generated instrumented tests (data survives a restart).
+
 ## 0.2.0 — 2026-12-12 — Autonomous development & reliability
 
 See [docs/ANALYSIS.md](docs/ANALYSIS.md) for the analysis that led to these changes.

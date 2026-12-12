@@ -222,8 +222,8 @@ function CategoryBlock({ cat, value, set, issues, minRange, targetSdk }: {
 function ProsCons({ pros, cons }: { pros: string[]; cons: string[] }) {
   return (
     <div className="studio-pc">
-      <ul className="pros">{pros.map((p) => <li key={p}><span>+</span>{p}</li>)}</ul>
-      <ul className="cons">{cons.map((c) => <li key={c}><span>–</span>{c}</li>)}</ul>
+      <ul className="pros"><li className="studio-pc-h">Pros</li>{pros.map((p) => <li key={p}><span>+</span>{p}</li>)}</ul>
+      <ul className="cons"><li className="studio-pc-h">Cons</li>{cons.map((c) => <li key={c}><span>–</span>{c}</li>)}</ul>
     </div>
   );
 }

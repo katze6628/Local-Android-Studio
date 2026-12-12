@@ -28,6 +28,7 @@ USER PROMPT → AI ANALYSIS → APP DESIGN → CODE GENERATION → ANDROID BUILD
 1. [Installation](#installation)
 2. [First start](#first-start)
 3. [Creating an app](#creating-an-app)
+   * [App Configuration Studio](#app-configuration-studio)
 4. [How generation works](#how-generation-works)
 5. [The APK and where it goes](#the-apk-and-where-it-goes)
 6. [Changing an app later](#changing-an-app-later)
@@ -107,6 +108,34 @@ icons) can be tuned. The style changes the generated Kotlin code, not just a pre
 one or two simple questions; otherwise it uses defaults. You then review and edit everything — overview, features,
 screens (kind, data, icon, tab, description), data model, colors — with live phone mockups (clearly labelled as
 mockups). **Generate APK** starts the build.
+
+### App Configuration Studio
+
+Before planning, the **App Configuration Studio** on the Create page decides how the app is built technically:
+
+| Category | Options you can choose today | Shown as "not available yet" |
+|---|---|---|
+| Programming language | Kotlin | Java |
+| UI framework | Jetpack Compose | XML Views |
+| Data storage | Local files (JSON), No database (memory only) | Room, SQLite, DataStore |
+| Architecture | Simple, MVVM | Clean Architecture |
+| Minimum Android version | API 24 – 35 | |
+| Design | Material 3, Minimalist, Modern, Custom (the style chosen above) | |
+| Navigation | Bottom navigation, Drawer, Tabs, Rail, None | |
+| Tests | Unit tests, UI tests | |
+| Extra functionality | Offline support (always on), Dark mode | API integrations, Multiple languages |
+
+* **Beginner Mode** picks the recommended settings automatically (and explains each choice); **Advanced Mode** gives
+  full control. Every option shows its **pros and cons**.
+* A live **compatibility check** shows errors (for example Java with Jetpack Compose, or a minimum version above the
+  target version — these block planning), warnings (tabs with more than four main screens, "no database" loses
+  data on close) and tips.
+* **Profiles**: three built-in (Recommended, Structured (MVVM), Lightweight tool) plus your own, stored locally.
+* The configuration goes into the plan (`.las/spec.json` → `tech`), the generator implements it, the AI gets it as
+  rules, screens that break it are repaired or replaced, and the check **"Project matches the chosen
+  configuration"** verifies minSdk, navigation, ViewModels, storage, tests, Kotlin-only and Compose-only after
+  generation. The studio is also available in the plan review (with the real number of main screens) and in the
+  template dialog.
 
 ## How generation works
 
@@ -220,6 +249,8 @@ The same engine works headless:
 ```bash
 local-android-studio cli templates                         # list templates
 local-android-studio cli template todo --name "My Tasks"   # build a template into an APK (no AI)
+local-android-studio cli template todo --config "Structured (MVVM),min_sdk=26"   # …with a configuration
+local-android-studio cli config                            # list all configuration options and their status
 local-android-studio cli generate "A habit tracker with streaks and a dark theme" --model qwen2.5-coder:14b   # full AI pipeline
 local-android-studio cli build <project-id-or-folder> --build release
 local-android-studio cli modify <project-id-or-folder> "Make the background dark blue"
@@ -282,6 +313,8 @@ See [SECURITY.md](SECURITY.md).
 | Rust unit tests (spec normalisation, scaffold, Kotlin checks, error parsing, plain explanations, diagnosis, feature guard, project checks on every template, APK structure, security, model statistics, benchmark, designer) | `cd app/src-tauri && cargo test` |
 | End-to-end pipeline with a mock AI and a Gradle test double: spec → project → AI screens → compile error → diagnosed AI fix (logged, explained in plain words) → rebuild → validation honesty and quality level → AI modification (acceptance test E) → preview change (background + settings button) → model benchmark | `app/src-tauri/tests/pipeline_e2e.rs` |
 | Every template generated and built with the **real** Android SDK and Gradle, APK verified with aapt2/apksigner, unit tests run | GitHub Actions (`.github/workflows/ci.yml`), APKs uploaded as artifacts |
+| Five **configuration variants** (MVVM + drawer, tabs + memory only + no dark mode, rail + MVVM without tests, lightweight profile, drawer + API 33) built for real and checked against their configuration | CI |
+| Every built app **installed and started on an Android emulator**, 500 random inputs, generated instrumented tests (UI test of the navigation, data survives a restart) | CI (`tests/ci/device-tests.sh`) |
 | Frontend type check and build, shellcheck, installer dry run | CI |
 | Acceptance tests C, D, E with a **real local model** (Ollama + qwen2.5-coder:7b on the CI machine) | GitHub Actions › *AI end-to-end* (started manually) |
 
@@ -298,7 +331,8 @@ sandbox, and the mock-Ollama testing idea.
 
 ## Known limitations
 
-* **XML layouts** are not generated yet; every app uses Jetpack Compose (the option is shown as planned).
+* **Java, XML layouts, Room, SQLite, DataStore, Clean Architecture, API integrations and multiple languages** are not
+  generated yet; the App Configuration Studio shows them as "not available yet" and refuses them.
 * Generated apps are **offline-first**: data lives on the device; online backends/APIs are listed as not implemented.
 * **ARM64**: the app and AI work, but Google publishes Android build tools (aapt2) for x86_64 Linux only.
 * Quality depends on the local model. 14B+ coding models need far fewer fix rounds than 3B–7B models.

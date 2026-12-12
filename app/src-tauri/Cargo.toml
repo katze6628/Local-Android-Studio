@@ -1,6 +1,6 @@
 [package]
 name = "local-android-studio"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local Android Studio: describe an Android app, get a real APK, built with local AI"
 authors = ["katze6628"]
 license = "GPL-3.0-or-later"

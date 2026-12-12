@@ -300,7 +300,7 @@ details summary { cursor: pointer; color: var(--muted); }
 .studio-head .seg button { display: inline-flex; align-items: center; gap: 6px; }
 .studio-cat { margin: 0 0 8px; font-size: 14px; }
 .studio-cat .hint { font-weight: 400; }
-.studio-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.studio-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; align-items: start; }
 .studio-card { text-align: left; display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: var(--radius-lg, 12px);
   border: 1px solid var(--border); background: var(--panel); color: var(--text); cursor: pointer; font: inherit; transition: border-color .12s, box-shadow .12s; }
 .studio-card:hover { border-color: var(--border2); }
@@ -310,7 +310,8 @@ details summary { cursor: pointer; color: var(--muted); }
 .studio-card.has-error { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 .studio-label { font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
 .studio-summary { font-size: 12.5px; color: var(--muted); }
-.studio-pc { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12px; }
+.studio-pc { display: grid; grid-template-columns: 1fr; gap: 6px; font-size: 12px; }
+.studio-pc-h { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--faint); margin-bottom: 1px; }
 .studio-pc ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
 .studio-pc li { display: flex; gap: 5px; line-height: 1.35; }
 .studio-pc li span { font-weight: 700; width: 10px; flex: none; }

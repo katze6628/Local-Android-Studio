@@ -1,7 +1,7 @@
 # Acceptance tests — status
 
 This file records what has actually been executed, where, and what has not. Nothing is marked as passed unless it ran.
-Last update: 2026-12-12 (version 0.2.0).
+Last update: 2026-12-12 (version 0.3.0).
 
 | Test | Status | Evidence / limitation |
 |---|---|---|
@@ -42,3 +42,15 @@ On GitHub: **Actions › AI end-to-end › Run workflow** runs Test C, D and E w
 | 4. Visual preview + natural-language changes | ✅ implemented and tested (mock AI); ⚠️ screenshots not tested on a device | "Make the background dark blue and put the settings button at the top right" → background color in the theme + settings action added (end-to-end test). Device screenshots use `adb screencap`; no device was available |
 | 5. Zero programming experience | ✅ implemented | Plain explanations (unit test: no jargon in user text), activity feed, plain failure screens; verified visually in the running app |
 | 6. Reliability & testing | ✅ implemented and passing in CI | Navigation, reachability, resources, manifest, crash-pattern and APK-vs-plan checks pass for all 14 real template builds; quality level in every report |
+
+## Version 0.3 — more complex apps and the App Configuration Studio
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Apps run on a device, not only compile | ✅ | CI emulator job (API 34): every template is installed, started, driven with 500 random events without crash or ANR (run for commit 28e9120: 14/14 ok) |
+| Data survives closing the app | ✅ | Generated instrumented `PersistenceTest` per entity: 14/14 passed on the emulator (commit 28e9120); owner's Pixel 10a test |
+| Choice fields, relations, sorting | ✅ | Templates use them (expense category, task priority, recipe category, time entry → project, cart line → product, message → conversation); built with real Gradle and run on the emulator |
+| Configuration studio: Beginner/Advanced, pros and cons, compatibility warnings, profiles | ✅ | Checked in the running desktop app (Xvfb): Beginner Mode with reasons, Advanced Mode with pros/cons on every option, "not available yet" options cannot be selected, warning for memory-only storage, built-in profile loaded, own profile saved to SQLite and used again from the CLI |
+| Generated project follows the configuration | ✅ (unit level) / CI | Rust test generates every template with five configurations and requires "Project matches the chosen configuration"; CI builds five variants with real Gradle and checks the same report entry (all five passed for commit 14a3e62) |
+| Variants run on a device | ⏳ | Commit 14a3e62: all variants installed, started and survived random input; the instrumented test step was blocked by Maven Central rate limiting (HTTP 429) while downloading test libraries — retries added, result recorded on the next run |
+| The AI respects the configuration | ✅ (mock) | Contract states the configuration as rules; violating screens are repaired or replaced (unit test `configuration_violations_are_found_and_stale_files_removed`); not yet run with a real model |

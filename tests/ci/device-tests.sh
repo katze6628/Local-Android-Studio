@@ -34,9 +34,16 @@ for proj in "$HOME"/AndroidProjects/*/; do
   if [ "$status" = ok ] && [ ! -d "$proj/app/src/androidTest" ]; then
     echo "no UI tests in this configuration"
   elif [ "$status" = ok ]; then
-    if ! (cd "$proj" && ./gradlew connectedDebugAndroidTest --console=plain -q > /tmp/at.log 2>&1); then
-      status="instrumented-tests-failed"; tail -40 /tmp/at.log
-    fi
+    # Maven Central sometimes rate-limits CI machines (HTTP 429) while test libraries are downloaded:
+    # retry such download failures; real test failures are not retried.
+    for try in 1 2 3 4; do
+      if (cd "$proj" && ./gradlew connectedDebugAndroidTest --console=plain -q > /tmp/at.log 2>&1); then status="ok"; break; fi
+      status="instrumented-tests-failed"
+      if grep -qE "status code 429|Could not resolve|Could not GET" /tmp/at.log && [ "$try" -lt 4 ]; then
+        echo "dependency download was refused (attempt $try), waiting before retrying"; sleep $((try * 45)); continue
+      fi
+      tail -60 /tmp/at.log; break
+    done
   fi
   [ "$status" = ok ] || fail=1
   results+=("$name: $status")

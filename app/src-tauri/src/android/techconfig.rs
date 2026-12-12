@@ -99,7 +99,7 @@ pub fn catalog() -> Vec<Category> {
                 &["Slightly slower builds than Java"]),
             opt("java", "Java", P, "The classic Android language.",
                 &["Very widely known", "Huge amount of older examples"],
-                &["Not generated yet by KatzeAndroidAI", "Cannot be used with Jetpack Compose", "More code for the same result"]),
+                &["Not generated yet", "Cannot be used with Jetpack Compose", "More code for the same result"]),
         ]},
         Category { key: "ui", label: "UI framework", kind: "one", help: "How screens are built.", options: vec![
             opt("compose", "Jetpack Compose", A, "Modern declarative UI toolkit.",
@@ -107,7 +107,7 @@ pub fn catalog() -> Vec<Category> {
                 &["Larger APK than plain Views (about 2–4 MB)"]),
             opt("xml", "XML Views", P, "Traditional layouts in XML files.",
                 &["Mature, well documented", "Slightly smaller APK"],
-                &["Not generated yet by KatzeAndroidAI", "More files and boilerplate", "Google no longer recommends it for new apps"]),
+                &["Not generated yet", "More files and boilerplate", "Google no longer recommends it for new apps"]),
         ]},
         Category { key: "storage", label: "Data storage", kind: "one", help: "Where the app keeps its data on the phone.", options: vec![
             opt("json", "Local files (JSON)", A, "Each list is saved as a small file in the app's private storage.",
