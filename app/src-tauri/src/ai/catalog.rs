@@ -47,12 +47,13 @@ pub fn recommend(ram_available: u64, ram_total: u64, disk_free: u64) -> Vec<Reco
     let avail = (ram_available as f64 / gb) as f32;
     let disk = (disk_free as f64 / gb) as f32;
     let mut out: Vec<Recommendation> = SUGGESTED.iter().map(|m| {
-        let fits_ram = ram >= m.min_ram_gb;
+        // RAM is reported a little below the nominal size (7.8 GB on an "8 GB" machine): allow 0.5 GB slack.
+        let fits_ram = ram + 0.5 >= m.min_ram_gb;
         let fits_disk = disk >= m.size_gb + 2.0;
         let mut warning = String::new();
         if !fits_ram {
-            warning = format!("Needs about {:.0} GB RAM; this computer has {:.0} GB.", m.min_ram_gb, ram);
-        } else if avail < m.min_ram_gb {
+            warning = format!("Needs about {:.0} GB RAM; this computer has {:.1} GB.", m.min_ram_gb, ram);
+        } else if avail + 0.5 < m.min_ram_gb {
             warning = format!("Only {avail:.0} GB RAM is free right now; close other programs before generating.");
         }
         if !fits_disk {
