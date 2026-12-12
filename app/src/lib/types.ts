@@ -149,6 +149,7 @@ export interface Delivery {
   build_status: string; validation_status: string; output_dir: string; build_info: string; build_log: string;
   source_zip?: string | null; min_sdk: number; target_sdk: number; build_date: string; duration_ms: number;
   install_instructions: string[];
+  apk_sha256: string;
 }
 
 export interface ScreenReport { id: string; title: string; source: string; complete: boolean; notes: string[] }

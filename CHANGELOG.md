@@ -10,6 +10,15 @@
   backups off, and its code is scanned for 20 tracker/ads/Google Play Services signatures. Local accounts use
   PBKDF2 (120,000 rounds) with constant-time comparison and no account-existence leaks. New profile
   “Maximum privacy”. The AI contract forbids logging, network code and storage outside the repositories.
+* **App lock**: optional PIN (≥6 digits, PBKDF2, growing waiting times that survive restarts) or PIN + strong
+  (class 3) fingerprint; the app locks whenever it leaves the screen. Optional **erase after 10 wrong PINs** and a
+  **duress PIN** that silently erases everything. **Block screenshots** (FLAG_SECURE, hidden in recent apps),
+  **minimal attack surface** (only the start activity exported, empty taskAffinity, cleartext traffic off, network
+  security config, tapjacking filter), **incognito keyboard** (no learning/suggestions), and the data key placed in
+  the **StrongBox** security chip when the phone has one. New profile is the full "Maximum privacy".
+* **Verifiable builds**: every delivered app gets an **SBOM.md** (all components with versions and licences, all
+  FOSS) and the **APK's SHA-256**, shown on the result screen. CI proves the generated apps are **reproducible**:
+  building the same source twice from different folders yields the same APK apart from the signature.
 * Thinking models (Qwen3, DeepSeek-R1) no longer produce empty screens; game requests are told honestly that games
   are not supported yet.
 

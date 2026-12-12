@@ -176,6 +176,12 @@ export function ApkResult({ report, color, onRebuild, onEdit }: { report: BuildR
             <span>{bytes(d.apk_size)}</span><span>Works on {androidName(d.min_sdk)} and newer</span>
             <span>Made {new Date(d.build_date).toLocaleString()}</span><span>took {duration(d.duration_ms)}</span>
           </div>
+          {d.apk_sha256 && (
+            <div className="row small muted" style={{ marginTop: 6, gap: 6 }}>
+              <span>SHA-256:</span>
+              <code className="mono" style={{ fontSize: 11, wordBreak: "break-all" }} title="Verify your downloaded file with: sha256sum">{d.apk_sha256}</code>
+            </div>
+          )}
         </div>
         <button className="btn primary lg" onClick={() => download(d.apk_path, d.apk_file, d.apk_file.endsWith(".aab") ? "aab" : "apk")}><Download />Download app</button>
       </div>

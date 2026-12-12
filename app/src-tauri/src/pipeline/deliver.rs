@@ -5,7 +5,8 @@ use crate::error::AppResult;
 use crate::pipeline::apk::Validation;
 use crate::security::{safe_name, safe_write};
 use serde::Serialize;
-use std::io::Write;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize)]
@@ -27,6 +28,21 @@ pub struct Delivery {
     pub build_date: String,
     pub duration_ms: u128,
     pub install_instructions: Vec<String>,
+    /// SHA-256 of the delivered APK, so the user can verify the exact file.
+    pub apk_sha256: String,
+}
+
+/// SHA-256 of a file as lowercase hex.
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 { break; }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -44,13 +60,17 @@ pub fn deliver(builds_dir: &Path, project: &Path, spec: &AppSpec, built: &Path, 
     std::fs::copy(built, &tmp)?;
     std::fs::rename(&tmp, &dst)?;
     let size = std::fs::metadata(&dst)?.len();
+    let apk_sha256 = sha256_file(&dst).unwrap_or_default();
     safe_write(&out.join("build.log"), log.as_bytes())?;
+    // SBOM: every component in the app, with the APK hash, so the build is verifiable.
+    safe_write(&out.join("SBOM.md"), crate::android::sbom::markdown(spec, &apk_sha256).as_bytes())?;
     let now = chrono::Local::now();
     let info = serde_json::json!({
         "app_name": spec.name, "package": spec.package, "file": file, "size_bytes": size, "build_type": build_type,
         "debug_signed": validation.info.debug_signed, "min_sdk": spec.min_sdk, "target_sdk": spec.target_sdk,
         "build_date": now.to_rfc3339(), "duration_ms": duration_ms, "fix_attempts": attempts, "validation": validation,
         "notes": notes, "generator": format!("Local Android Studio {}", env!("CARGO_PKG_VERSION")),
+        "apk_sha256": apk_sha256,
     });
     safe_write(&out.join("build-info.json"), serde_json::to_string_pretty(&info)?.as_bytes())?;
     let source_zip = if with_source { Some(zip_project(project, &out.join("source-project.zip"))?.to_string_lossy().to_string()) } else { None };
@@ -83,6 +103,7 @@ pub fn deliver(builds_dir: &Path, project: &Path, spec: &AppSpec, built: &Path, 
         build_date: now.to_rfc3339(),
         duration_ms,
         install_instructions: install,
+        apk_sha256,
     })
 }
 

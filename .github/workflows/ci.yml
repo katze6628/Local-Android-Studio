@@ -127,6 +127,8 @@ jobs:
           EOF2
           find ~/AndroidProjects/Builds -name '*.apk' -exec cp -n {} artifacts/ \;
           if [ ${#fails[@]} -gt 0 ]; then echo "Failed variants: ${fails[*]}"; exit 1; fi
+      - name: Reproducible build check (same source twice → same APK)
+        run: bash tests/ci/reproducible.sh todo
       - name: Enable KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

@@ -878,6 +878,7 @@ fn privacy_report(spec: &AppSpec) -> String {
     o.push_str("\n## Your control\n\n");
     if t.wipe_button { o.push_str("* **Settings › Erase all data** deletes every item, every setting and the encryption key.\n"); }
     o.push_str("* Uninstalling the app removes all of its data.\n");
+    o.push_str("\n## Verify this app\n\n* A full list of components is in SBOM.md (every part is free and open source).\n* The build is reproducible: building this source again produces the same APK, so you can check that the APK matches the source.\n* The APK's SHA-256 is in SBOM.md and build-info.json; check your download with `sha256sum`.\n");
     o
 }
 
