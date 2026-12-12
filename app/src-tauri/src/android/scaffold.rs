@@ -105,6 +105,13 @@ pub fn generate(spec: &AppSpec) -> Generated {
     f.push((format!("{root}/ui/theme/Theme.kt"), fill(THEME_KT, &[("PKG", pkg), ("DYNAMIC", if spec.design.dynamic_color { "true" } else { "false" })])));
     f.push((format!("{root}/ui/components/Components.kt"), fill(COMPONENTS_KT, &[("PKG", pkg)])));
     f.push((format!("{root}/util/Formatters.kt"), fill(FORMATTERS_KT, &[("PKG", pkg)])));
+    f.push((format!("{root}/util/Crypto.kt"), fill(CRYPTO_KT, &[("PKG", pkg)])));
+    if spec.tech.no_backup {
+        f.push(("app/src/main/res/xml/data_extraction_rules.xml".into(), DATA_EXTRACTION_RULES.into()));
+    }
+    if spec.tech.privacy_report {
+        f.push(("PRIVACY.md".into(), privacy_report(spec)));
+    }
     if spec.tech.unit_tests {
         f.push((format!("app/src/test/java/{}/FormattersTest.kt", spec.package_path()), fill(FORMATTERS_TEST, &[("PKG", pkg)])));
     }
@@ -347,11 +354,19 @@ fn manifest(spec: &AppSpec) -> String {
     };
     let icon = if spec.custom_icon_png.is_some() { "@drawable/ic_launcher_custom" } else { "@drawable/ic_launcher" };
     let round = icon;
+    // "No internet access": also remove network permissions that a library might add during manifest merging.
+    let deny = if spec.tech.no_network {
+        "    <!-- Configuration: no internet access. These lines also remove the permissions if a library asks for them. -->\n    <uses-permission android:name=\"android.permission.INTERNET\" tools:node=\"remove\" />\n    <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" tools:node=\"remove\" />\n"
+    } else { "" };
+    let backup = if spec.tech.no_backup {
+        "android:allowBackup=\"false\"\n        android:fullBackupContent=\"false\"\n        android:dataExtractionRules=\"@xml/data_extraction_rules\""
+    } else { "android:allowBackup=\"true\"" };
     format!(r#"<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-{perms}
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+{perms}{deny}
     <application
-        android:allowBackup="true"
+        {backup}
         android:icon="{icon}"
         android:roundIcon="{round}"
         android:label="@string/app_name"
@@ -463,8 +478,21 @@ object AppData {{
     }}
 
     val settings: AppSettings by lazy {{ AppSettings(context) }}
-{auth}{repos}}}
-"#, pkg = spec.package)
+{auth}{repos}
+    /**
+     * Deletes everything the app has stored: all items, settings{auth_doc}, files and the encryption key
+     * (so nothing that might be left behind can be decrypted). Cannot be undone.
+     */
+    fun eraseAll() {{
+{clears}        settings.clearAll()
+{auth_clear}        context.filesDir.listFiles()?.forEach {{ it.deleteRecursively() }}
+        {pkg}.util.Crypto.destroyKey()
+    }}
+}}
+"#, pkg = spec.package,
+        auth_doc = if spec.has_auth() { ", accounts" } else { "" },
+        clears = spec.entities.iter().map(|e| format!("        {}.clear()\n", repo_property(&e.name))).collect::<String>(),
+        auth_clear = if spec.has_auth() { "        auth.clearAll()\n" } else { "" })
 }
 
 const APP_SETTINGS: &str = r#"package {{PKG}}.data
@@ -497,6 +525,13 @@ class AppSettings(context: Context) {
 
     fun getString(key: String, default: String = ""): String = prefs.getString("user_$key", default) ?: default
     fun putString(key: String, value: String) { prefs.edit().putString("user_$key", value).apply() }
+
+    /** Removes every setting (used by "Erase all data"). */
+    fun clearAll() {
+        prefs.edit().clear().commit()
+        _themeMode.value = "{{THEME}}"
+        _notifications.value = true
+    }
 }
 "#;
 
@@ -505,13 +540,15 @@ const AUTH_STORE: &str = r#"package {{PKG}}.data
 import android.content.Context
 import java.security.MessageDigest
 import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Local accounts. Passwords are stored as salted SHA-256 hashes on this device only;
- * there is no server. Good for personal apps; not a replacement for real online authentication.
+ * Local accounts on this device only; there is no server. Passwords are stored as salted PBKDF2 hashes
+ * (120,000 rounds), compared in constant time. Error messages do not reveal whether an account exists.
  */
 class AuthStore(context: Context) {
     private val prefs = context.getSharedPreferences("auth", Context.MODE_PRIVATE)
@@ -527,12 +564,12 @@ class AuthStore(context: Context) {
         val key = email.trim().lowercase()
         if (name.isBlank()) return "Please enter your name"
         if (!key.contains("@") || key.length < 5) return "Please enter a valid e-mail address"
-        if (password.length < 6) return "The password needs at least 6 characters"
-        if (prefs.contains("hash_$key")) return "An account with this e-mail already exists"
+        if (password.length < 8) return "The password needs at least 8 characters"
+        if (prefs.contains("hash_$key")) return "This account can't be created. Try signing in."
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         prefs.edit()
             .putString("salt_$key", salt)
-            .putString("hash_$key", hash(salt, password))
+            .putString("hash_$key", PasswordHash.create(salt, password))
             .putString("name_$key", name.trim())
             .putString("current", key)
             .apply()
@@ -543,8 +580,11 @@ class AuthStore(context: Context) {
     /** Returns null on success, otherwise a message to show. */
     fun login(email: String, password: String): String? {
         val key = email.trim().lowercase()
-        val salt = prefs.getString("salt_$key", null) ?: return "Unknown e-mail address"
-        if (prefs.getString("hash_$key", null) != hash(salt, password)) return "Wrong password"
+        val salt = prefs.getString("salt_$key", null)
+        val stored = prefs.getString("hash_$key", null)
+        if (salt == null || stored == null || !PasswordHash.matches(salt, password, stored)) return "Wrong e-mail address or password"
+        // accounts from older app versions get the stronger hash now
+        if (!stored.startsWith("pbkdf2")) prefs.edit().putString("hash_$key", PasswordHash.create(salt, password)).apply()
         prefs.edit().putString("current", key).apply()
         _currentUser.value = key
         return null
@@ -555,10 +595,161 @@ class AuthStore(context: Context) {
         _currentUser.value = null
     }
 
-    private fun hash(salt: String, password: String): String =
-        MessageDigest.getInstance("SHA-256").digest((salt + password).toByteArray()).joinToString("") { "%02x".format(it) }
+    /** Removes all accounts (used by "Erase all data"). */
+    fun clearAll() {
+        prefs.edit().clear().commit()
+        _currentUser.value = null
+    }
+}
+
+/** Password hashing with PBKDF2 (HMAC-SHA256 where available, SHA1 on Android 7). */
+object PasswordHash {
+    private const val ROUNDS = 120_000
+
+    fun create(salt: String, secret: String): String {
+        val (algo, name) = algorithm()
+        return "pbkdf2-$name:$ROUNDS:" + derive(algo, salt, secret, ROUNDS)
+    }
+
+    fun matches(salt: String, secret: String, stored: String): Boolean {
+        val expected = if (stored.startsWith("pbkdf2-")) {
+            val parts = stored.split(":")
+            if (parts.size != 3) return false
+            val algo = if (parts[0] == "pbkdf2-sha256") "PBKDF2WithHmacSHA256" else "PBKDF2WithHmacSHA1"
+            parts[0] + ":" + parts[1] + ":" + derive(algo, salt, secret, parts[1].toIntOrNull() ?: return false)
+        } else {
+            // older app versions: salted SHA-256
+            MessageDigest.getInstance("SHA-256").digest((salt + secret).toByteArray()).joinToString("") { "%02x".format(it) }
+        }
+        return MessageDigest.isEqual(expected.toByteArray(), stored.toByteArray())
+    }
+
+    private fun algorithm(): Pair<String, String> = try {
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256"); "PBKDF2WithHmacSHA256" to "sha256"
+    } catch (e: Exception) {
+        "PBKDF2WithHmacSHA1" to "sha1"
+    }
+
+    private fun derive(algo: String, salt: String, secret: String, rounds: Int): String {
+        val spec = PBEKeySpec(secret.toCharArray(), salt.toByteArray(), rounds, 256)
+        return try {
+            SecretKeyFactory.getInstance(algo).generateSecret(spec).encoded.joinToString("") { "%02x".format(it) }
+        } finally {
+            spec.clearPassword()
+        }
+    }
 }
 "#;
+
+const CRYPTO_KT: &str = r#"package {{PKG}}.util
+
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Encryption of the app's stored data: AES-256-GCM with a key that is created inside the Android Keystore
+ * (hardware-backed on most phones) and can never be read out. Encrypted files start with "LAS1".
+ */
+object Crypto {
+    private const val ALIAS = "app_data_key"
+    private val MAGIC = "LAS1".toByteArray(Charsets.US_ASCII)
+
+    private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    @Synchronized
+    private fun key(): SecretKey {
+        (keyStore().getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+
+    fun isEncrypted(data: ByteArray): Boolean =
+        data.size > MAGIC.size + 1 && data.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)
+
+    fun encrypt(plain: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val iv = cipher.iv
+        return MAGIC + byteArrayOf(iv.size.toByte()) + iv + cipher.doFinal(plain)
+    }
+
+    fun decrypt(data: ByteArray): ByteArray {
+        val ivLength = data[MAGIC.size].toInt()
+        val start = MAGIC.size + 1
+        val iv = data.copyOfRange(start, start + ivLength)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+        return cipher.doFinal(data, start + ivLength, data.size - start - ivLength)
+    }
+
+    /** Deletes the key; everything encrypted with it becomes unreadable (used by "Erase all data"). */
+    fun destroyKey() {
+        try { keyStore().deleteEntry(ALIAS) } catch (e: Exception) { }
+    }
+}
+"#;
+
+const DATA_EXTRACTION_RULES: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<!-- Configuration "No backups": nothing of this app is copied to cloud backups or to a new phone. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </device-transfer>
+</data-extraction-rules>
+"#;
+
+/// PRIVACY.md: what the app stores and what it can not do, generated from the plan and the configuration.
+fn privacy_report(spec: &AppSpec) -> String {
+    let t = &spec.tech;
+    let mut o = format!("# Privacy — {}\n\nGenerated by Local Android Studio from the app's plan and configuration. The statements marked\n“checked” are verified automatically after every build.\n\n## What the app stores\n\n", spec.name);
+    if spec.entities.is_empty() { o.push_str("Only its settings.\n"); }
+    for e in &spec.entities {
+        let fields: Vec<String> = e.fields.iter().map(|f| f.label.clone()).collect();
+        o.push_str(&format!("* **{}**: {}\n", humanize(&e.name), fields.join(", ")));
+    }
+    if spec.has_auth() { o.push_str("* **Accounts**: name, e-mail address and a PBKDF2 hash of the password (never the password itself)\n"); }
+    o.push_str("* **Settings**: theme and preferences\n\n## Where and how\n\n");
+    o.push_str(match (t.storage.as_str(), t.encrypt_data) {
+        ("none", _) => "* Nothing is saved: everything is gone when the app is closed.\n",
+        (_, true) => "* Only on this phone, in the app's private storage.\n* **Encrypted** with AES-256-GCM. The key is created inside the Android Keystore and never leaves it (checked on a test device: the saved file is unreadable).\n",
+        _ => "* Only on this phone, in the app's private storage (not encrypted).\n",
+    });
+    o.push_str(if t.no_backup { "* **Not included in backups** and not copied to a new phone (checked in the app's manifest).\n" }
+        else { "* Android may include the data in backups.\n" });
+    o.push_str("\n## What the app can not do\n\n");
+    if t.no_network { o.push_str("* **No internet access**: the app has no network permission, so it cannot send data anywhere (checked in the APK).\n"); }
+    o.push_str("* **No trackers, analytics, ads or Google Play Services** (checked by scanning the app's code after the build).\n");
+    if spec.permissions.is_empty() { o.push_str("* **No special permissions** (no location, camera, contacts, …).\n"); }
+    else { o.push_str(&format!("* Permissions it asks for: {}\n", spec.permissions.iter().map(|p| p.trim_start_matches("android.permission.")).collect::<Vec<_>>().join(", "))); }
+    o.push_str("\n## Your control\n\n");
+    if t.wipe_button { o.push_str("* **Settings › Erase all data** deletes every item, every setting and the encryption key.\n"); }
+    o.push_str("* Uninstalling the app removes all of its data.\n");
+    o
+}
+
 
 pub fn kt_type(f: &Field) -> &'static str {
     match f.ty.as_str() { "Int" => "Int", "Long" | "Date" | "Relation" => "Long", "Double" => "Double", "Boolean" => "Boolean", _ => "String" }
@@ -621,18 +812,22 @@ data class {name}(
 fn repository(spec: &AppSpec, e: &Entity) -> String {
     let file = format!("{}.json", lower_camel(&e.name));
     let persist = if spec.tech.storage == "none" { "false" } else { "true" };
+    let encrypt = if spec.tech.storage != "none" && spec.tech.encrypt_data { "true" } else { "false" };
     let doc = if spec.tech.storage == "none" {
         "Keeps {{E}} items in memory only (configuration: no database), so they are gone when the app closes."
+    } else if encrypt == "true" {
+        "Stores {{E}} items in an encrypted file (AES-256-GCM, key in the Android Keystore) in the app's private storage, so they survive app restarts and cannot be read outside the app."
     } else {
         "Stores {{E}} items in a JSON file in the app's private storage, so they survive app restarts."
     };
-    fill(&REPOSITORY.replace("{{DOC}}", doc), &[("PKG", &spec.package), ("E", &e.name), ("FILE", &file), ("PERSIST", persist)])
+    fill(&REPOSITORY.replace("{{DOC}}", doc), &[("PKG", &spec.package), ("E", &e.name), ("FILE", &file), ("PERSIST", persist), ("ENCRYPT", encrypt)])
 }
 
 const REPOSITORY: &str = r#"package {{PKG}}.data
 
 import android.content.Context
 import {{PKG}}.data.model.{{E}}
+import {{PKG}}.util.Crypto
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -647,6 +842,8 @@ class {{E}}Repository(context: Context) {
     private val file = File(context.filesDir, "{{FILE}}")
     /** false when the app is configured without a database: nothing is written to the phone. */
     private val persistent = {{PERSIST}}
+    /** true when the configuration asks for encrypted storage. */
+    private val encrypted = {{ENCRYPT}}
     private val _items = MutableStateFlow(load())
     val items: StateFlow<List<{{E}}>> = _items.asStateFlow()
 
@@ -681,25 +878,40 @@ class {{E}}Repository(context: Context) {
 
     private fun nextId(): Long = (_items.value.maxOfOrNull { it.id } ?: 0L) + 1L
 
-    private fun load(): List<{{E}}> = try {
-        if (!persistent || !file.exists()) emptyList() else {
-            val array = JSONArray(file.readText())
-            (0 until array.length()).map { {{E}}.fromJson(array.getJSONObject(it)) }
+    private fun load(): List<{{E}}> {
+        if (!persistent || !file.exists()) return emptyList()
+        return try {
+            val bytes = file.readBytes()
+            val wasEncrypted = Crypto.isEncrypted(bytes)
+            val text = if (wasEncrypted) String(Crypto.decrypt(bytes), Charsets.UTF_8) else String(bytes, Charsets.UTF_8)
+            val array = JSONArray(text)
+            val list = (0 until array.length()).map { {{E}}.fromJson(array.getJSONObject(it)) }
+            // Data saved before encryption was switched on is encrypted now.
+            if (encrypted && !wasEncrypted) write(list)
+            list
+        } catch (e: Exception) {
+            // Unreadable (for example the key was removed): keep the file aside instead of overwriting it.
+            file.renameTo(File(file.parentFile, file.name + ".unreadable"))
+            emptyList()
         }
-    } catch (e: Exception) {
-        emptyList()
     }
 
     @Synchronized
     private fun save(list: List<{{E}}>) {
         _items.value = list
         if (!persistent) return
+        write(list)
+    }
+
+    private fun write(list: List<{{E}}>) {
         val array = JSONArray()
         list.forEach { array.put(it.toJson()) }
+        val plain = array.toString().toByteArray(Charsets.UTF_8)
+        val bytes = if (encrypted) Crypto.encrypt(plain) else plain
         val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(array.toString())
+        tmp.writeBytes(bytes)
         if (!tmp.renameTo(file)) {
-            file.writeText(array.toString())
+            file.writeBytes(bytes)
             tmp.delete()
         }
     }
@@ -1591,13 +1803,16 @@ fn persistence_test(spec: &AppSpec) -> String {
         first.clear()
         val saved = first.add({e}({args}))
         first.awaitWrites()
-        val reopened = {e}Repository(context)
+{raw}        val reopened = {e}Repository(context)
         assertEquals(saved, reopened.get(saved.id))
         reopened.delete(saved.id)
         reopened.awaitWrites()
         assertNull({e}Repository(context).get(saved.id))
     }}
-"#, lower = crate::android::spec::lower_camel(&e.name), e = e.name, args = args.join(", ")));
+"#, lower = crate::android::spec::lower_camel(&e.name), e = e.name, args = args.join(", "),
+            raw = if spec.tech.encrypt_data {
+                format!("        // encrypted storage: the file on the phone must not contain the saved text\n        val raw = java.io.File(context.filesDir, \"{}.json\").readBytes()\n        assertTrue(String(raw, 0, 4, Charsets.US_ASCII) == \"LAS1\")\n        assertFalse(String(raw, Charsets.ISO_8859_1).contains(\"persist-test\"))\n", lower_camel(&e.name))
+            } else { String::new() }));
     }
     format!(r#"package {pkg}
 
@@ -1606,7 +1821,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import {pkg}.data.AppSettings
 {imports}import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -1682,7 +1899,12 @@ pub fn contract(spec: &AppSpec) -> String {
     if !spec.tech.dark_mode {
         c.push_str("  Dark mode is off: do not offer a theme switch.\n");
     }
-    c.push_str("  The main navigation (bottom bar, drawer, tabs or rail) is provided by the app frame: never draw your own navigation bar, drawer or tab row.\n\n");
+    c.push_str("  The main navigation (bottom bar, drawer, tabs or rail) is provided by the app frame: never draw your own navigation bar, drawer or tab row.\n");
+    c.push_str("  Security & privacy (always): store data ONLY through the repositories (never files, SharedPreferences or MediaStore yourself); never write to the log (no Log.d/println); no analytics, ads or tracking.\n");
+    if spec.tech.no_network { c.push_str("  No internet access: never use network code (URL, HttpURLConnection, sockets, WebView).\n"); }
+    if spec.tech.wipe_button { c.push_str("  The settings screen must keep the \"Erase all data\" button that calls AppData.eraseAll() and then nav.replaceAll(Routes.Start).\n"); }
+    if spec.tech.privacy_report { c.push_str("  The settings screen must keep its \"Privacy\" section.\n"); }
+    c.push('\n');
     c.push_str(if spec.tech.storage == "none" { "DATA (package data, kept in memory while the app runs):\n" } else { "DATA (package data, everything persists on the device):\n" });
     for e in &spec.entities {
         let fields: Vec<String> = e.fields.iter().map(|f| match f.ty.as_str() {
@@ -1695,7 +1917,8 @@ pub fn contract(spec: &AppSpec) -> String {
             p = repo_property(&e.name), e = e.name));
         c.push_str(&format!("    usage: val {p} by AppData.{p}.items.collectAsState()\n", p = repo_property(&e.name)));
     }
-    c.push_str("  AppData.settings: themeMode: StateFlow<String> (\"system\"|\"light\"|\"dark\"), setThemeMode(m), notifications: StateFlow<Boolean>, setNotifications(b), getString(key), putString(key, value)\n");
+    c.push_str("  AppData.eraseAll()   // deletes all data, settings and the encryption key
+  AppData.settings: themeMode: StateFlow<String> (\"system\"|\"light\"|\"dark\"), setThemeMode(m), notifications: StateFlow<Boolean>, setNotifications(b), getString(key), putString(key, value)\n");
     if spec.has_auth() {
         c.push_str("  AppData.auth: currentUser: StateFlow<String?>, displayName(): String, register(name, email, password): String? (null = ok, else error message), login(email, password): String?, logout()\n");
     }

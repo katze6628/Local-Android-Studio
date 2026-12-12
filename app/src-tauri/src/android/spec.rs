@@ -420,6 +420,20 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
     let tech_explicit = tech_given.is_some();
     let (mut tech, tech_notes) = techconfig::sanitize(&tech_given.unwrap_or_default());
     notes.extend(tech_notes);
+    if tech.no_network {
+        let before = permissions.len();
+        permissions.retain(|p| !matches!(p.as_str(), "android.permission.INTERNET" | "android.permission.ACCESS_NETWORK_STATE"));
+        if permissions.len() != before { notes.push("The configuration says “No internet access”, so the network permission was left out.".into()); }
+    }
+    // The erase button and the privacy overview live in the settings screen.
+    if (tech.wipe_button || tech.privacy_report) && !screens.iter().any(|s| s.kind == "settings") {
+        let in_nav = screens.iter().filter(|s| s.in_bottom_nav).count() < 5;
+        let mut id = "Settings".to_string();
+        while screens.iter().any(|s| s.id == id) { id.push('X'); }
+        screens.push(Screen { id, title: "Settings".into(), description: "Privacy, erase all data and preferences".into(), kind: "settings".into(),
+            entity: None, in_bottom_nav: in_nav, icon: "Settings".into(), layout: String::new() });
+        notes.push("Added a Settings screen for the privacy overview and the erase button.".into());
+    }
 
     // ---- design
     let mut style = if !cfg.design_style.is_empty() { cfg.design_style.clone() } else {
@@ -579,8 +593,13 @@ mod tests {
         assert_eq!(s.screens[1].icon, "List");
         assert!(s.screen("TaskEdit").is_some(), "form added for entity");
         assert_eq!(s.start_screen, "Dashboard");
-        assert_eq!(s.permissions, vec!["android.permission.INTERNET"]);
+        // privacy-first default: no internet access, so the network permission is dropped (with a note)
+        assert!(s.permissions.is_empty());
+        assert!(notes.iter().any(|n| n.contains("No internet access")));
         assert!(notes.iter().any(|n| n.contains("READ_CONTACTS")));
+        let allow = UserConfig { tech: Some(TechConfig { no_network: false, ..Default::default() }), ..Default::default() };
+        let (s2, _) = normalize(&raw, &allow, "todo");
+        assert_eq!(s2.permissions, vec!["android.permission.INTERNET"]);
         assert_eq!(s.icon_glyph, "check");
     }
 
@@ -592,7 +611,9 @@ mod tests {
         assert_eq!(s.package, "org.me.fit");
         assert_eq!(s.primary_color, "#112233");
         assert_eq!(s.theme_mode, "dark");
-        assert_eq!(s.screens.len(), 1);
+        // a Home screen, plus a Settings screen for the privacy overview and the erase button
+        assert_eq!(s.screens.len(), 2);
+        assert!(s.screens.iter().any(|x| x.kind == "settings"));
     }
 
     #[test]

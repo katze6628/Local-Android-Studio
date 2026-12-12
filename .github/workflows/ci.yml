@@ -121,6 +121,8 @@ jobs:
           finance|Variant Rail MVVM NoTests|navigation=rail,architecture=mvvm,unit_tests=false,ui_tests=false,design=custom
           chat|Variant Lightweight|Lightweight tool,design=custom
           recipes|Variant Drawer Api33|navigation=drawer,design=minimalist,min_sdk=33
+          finance|Variant Maximum Privacy|Maximum privacy,design=custom
+          notes|Variant Privacy Off|encrypt_data=false,no_backup=false,no_network=false,wipe_button=false,privacy_report=false,design=custom
           EOF2
           find ~/AndroidProjects/Builds -name '*.apk' -exec cp -n {} artifacts/ \;
           if [ ${#fails[@]} -gt 0 ]; then echo "Failed variants: ${fails[*]}"; exit 1; fi

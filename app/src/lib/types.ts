@@ -230,6 +230,7 @@ export interface TechConfig {
   language: string; ui: string; storage: string; architecture: string; min_sdk: number;
   design: string; navigation: string;
   unit_tests: boolean; ui_tests: boolean; offline: boolean; api: boolean; multilingual: boolean; dark_mode: boolean;
+  encrypt_data: boolean; no_backup: boolean; no_network: boolean; wipe_button: boolean; privacy_report: boolean;
 }
 export interface TechOption { id: string; label: string; status: "available" | "planned"; summary: string; pros: string[]; cons: string[] }
 export interface TechCategory { key: string; label: string; help: string; kind: "one" | "many" | "number"; options: TechOption[] }

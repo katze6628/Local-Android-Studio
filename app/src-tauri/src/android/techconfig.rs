@@ -31,11 +31,23 @@ pub struct TechConfig {
     pub api: bool,
     pub multilingual: bool,
     pub dark_mode: bool,
+    // ---- security & privacy
+    /// Encrypt stored data (AES-256-GCM, key in the Android Keystore).
+    pub encrypt_data: bool,
+    /// Exclude the app's data from cloud backups and device-to-device transfer.
+    pub no_backup: bool,
+    /// The app has no internet permission at all (verified in the APK).
+    pub no_network: bool,
+    /// "Erase all data" in the settings (also destroys the encryption key).
+    pub wipe_button: bool,
+    /// Privacy overview in the app's settings and PRIVACY.md in the project.
+    pub privacy_report: bool,
 }
 
 impl Default for TechConfig {
-    /// The recommended configuration (also what Beginner Mode uses). It equals the behaviour of
-    /// projects created before the studio existed, so old projects regenerate unchanged.
+    /// The recommended configuration (also what Beginner Mode uses): privacy-first. Projects created before
+    /// the security options existed get them when they are regenerated; existing unencrypted data is read and
+    /// re-saved encrypted.
     fn default() -> Self {
         TechConfig {
             mode: "beginner".into(),
@@ -52,6 +64,11 @@ impl Default for TechConfig {
             api: false,
             multilingual: false,
             dark_mode: true,
+            encrypt_data: true,
+            no_backup: true,
+            no_network: true,
+            wipe_button: true,
+            privacy_report: true,
         }
     }
 }
@@ -191,6 +208,23 @@ pub fn catalog() -> Vec<Category> {
                 &["Reach more users"],
                 &["Not generated yet", "Every text must be translated"]),
         ]},
+        Category { key: "security", label: "Security & privacy", kind: "many", help: "How the app protects the people who use it. Each choice is checked automatically after the build.", options: vec![
+            opt("encrypt_data", "Encrypted storage", A, "Everything the app saves is encrypted with AES-256-GCM; the key lives in the Android Keystore (hardware-backed on most phones) and never leaves it.",
+                &["Files are unreadable without the phone's key, also in backups or on a rooted phone", "Existing unencrypted data is converted automatically", "Checked on the emulator: the saved file is not readable"],
+                &["Data cannot be moved to another phone (the key stays on this one)", "Slightly slower saving (not noticeable for normal lists)"]),
+            opt("no_backup", "No backups", A, "The app's data is never copied to cloud backups or to a new phone.",
+                &["Data never ends up on servers or another device", "Checked in the APK manifest"],
+                &["Data is gone when the app is uninstalled or the phone is lost"]),
+            opt("no_network", "No internet access", A, "The app has no internet permission at all, so it cannot send anything anywhere.",
+                &["Strongest guarantee that nothing leaves the phone", "Checked in the APK: no network permission", "Network permissions from libraries are removed too"],
+                &["No online features (sync, web data, updates from a server)"]),
+            opt("wipe_button", "Erase all data button", A, "A button in the settings that deletes every item, every setting and the encryption key.",
+                &["Users can remove everything in one step", "Destroying the key makes leftovers unreadable"],
+                &["Cannot be undone (the app asks for confirmation)"]),
+            opt("privacy_report", "Privacy report", A, "A privacy overview in the app's settings and a PRIVACY.md in the project: what is stored, where, and what the app can not do.",
+                &["Users see exactly what happens with their data", "Generated from the configuration and checked against the APK"],
+                &["None worth mentioning"]),
+        ]},
     ]
 }
 
@@ -263,6 +297,18 @@ pub fn check(c: &TechConfig, main_screens: usize, target_sdk: u32) -> Vec<Issue>
     if !c.unit_tests && !c.ui_tests {
         warn("warning", vec!["unit_tests", "ui_tests"], "Without tests the app's behaviour cannot be checked automatically after changes.");
     }
+    if c.storage == "json" && !c.encrypt_data {
+        warn("warning", vec!["encrypt_data"], "Data is saved as readable files; anyone with access to the phone's storage or a backup can read it.");
+    }
+    if c.storage == "none" && c.encrypt_data {
+        warn("info", vec!["encrypt_data", "storage"], "Nothing is stored, so there is nothing to encrypt.");
+    }
+    if !c.no_backup && c.storage != "none" {
+        warn("warning", vec!["no_backup"], "Android may copy the app's data into cloud backups or to a new phone.");
+    }
+    if !c.no_network {
+        warn("info", vec!["no_network"], "The app may get internet access if its plan needs it; with “No internet access” this is impossible.");
+    }
     if c.architecture == "mvvm" && c.storage == "none" {
         warn("info", vec!["architecture", "storage"], "MVVM keeps screen state during rotation, but data is still lost when the app closes.");
     }
@@ -309,6 +355,7 @@ pub fn beginner(main_screens: usize) -> (TechConfig, Vec<String>) {
         "Simple architecture: the fewest files, easy to understand and change.".to_string(),
         "Android 7.0 (API 24) and newer: runs on almost every phone in use.".to_string(),
         "Material 3 design with automatic dark mode.".to_string(),
+        "Privacy first: encrypted storage, no backups, no internet access, an erase button and a privacy report.".to_string(),
         "Unit and UI tests: the app is checked automatically.".to_string(),
     ];
     if main_screens > 5 {
@@ -328,7 +375,9 @@ pub fn builtin_profiles() -> Vec<(&'static str, &'static str, TechConfig)> {
         ("Structured (MVVM)", "ViewModels for every list, drawer navigation, all tests.",
             TechConfig { mode: "advanced".into(), architecture: "mvvm".into(), navigation: "drawer".into(), ..d.clone() }),
         ("Lightweight tool", "No stored data, tabs, no tests: for calculators and small tools.",
-            TechConfig { mode: "advanced".into(), storage: "none".into(), navigation: "tabs".into(), unit_tests: false, ui_tests: false, ..d.clone() }),
+            TechConfig { mode: "advanced".into(), storage: "none".into(), navigation: "tabs".into(), unit_tests: false, ui_tests: false, encrypt_data: false, ..d.clone() }),
+        ("Maximum privacy", "Every security and privacy option, MVVM and all tests.",
+            TechConfig { mode: "advanced".into(), architecture: "mvvm".into(), ..d.clone() }),
     ]
 }
 
@@ -338,10 +387,17 @@ pub fn describe(c: &TechConfig) -> String {
     let mut tests = vec![];
     if c.unit_tests { tests.push("unit tests"); }
     if c.ui_tests { tests.push("UI tests"); }
-    format!("{} + {}, storage: {}, architecture: {}, minimum API {}, design: {}, navigation: {}, tests: {}, dark mode: {}",
+    let mut privacy = vec![];
+    if c.encrypt_data && c.storage != "none" { privacy.push("encrypted storage"); }
+    if c.no_backup { privacy.push("no backups"); }
+    if c.no_network { privacy.push("no internet"); }
+    if c.wipe_button { privacy.push("erase button"); }
+    if c.privacy_report { privacy.push("privacy report"); }
+    format!("{} + {}, storage: {}, architecture: {}, minimum API {}, design: {}, navigation: {}, tests: {}, dark mode: {}, privacy: {}",
         label("language", &c.language), label("ui", &c.ui), label("storage", &c.storage), label("architecture", &c.architecture),
         c.min_sdk, label("design", &c.design), label("navigation", &c.navigation),
-        if tests.is_empty() { "none".to_string() } else { tests.join(" + ") }, if c.dark_mode { "on" } else { "off" })
+        if tests.is_empty() { "none".to_string() } else { tests.join(" + ") }, if c.dark_mode { "on" } else { "off" },
+        if privacy.is_empty() { "none".to_string() } else { privacy.join(", ") })
 }
 
 /// Map the studio's design choice to a design style id (custom keeps the user's style).

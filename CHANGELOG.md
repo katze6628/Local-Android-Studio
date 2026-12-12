@@ -2,6 +2,17 @@
 
 ## 0.3.0 — 2026-12-12 — More complex apps & App Configuration Studio
 
+* **Security & privacy** category in the App Configuration Studio, on by default: **encrypted storage**
+  (AES-256-GCM, key in the Android Keystore, existing data converted; an emulator test proves the saved file is
+  unreadable), **no backups** (allowBackup off + data extraction rules), **no internet access** (network
+  permissions removed, also from libraries), an **Erase all data** button (also destroys the key) and a
+  **privacy report** (settings section + PRIVACY.md). After every build the APK is checked: no network permission,
+  backups off, and its code is scanned for 20 tracker/ads/Google Play Services signatures. Local accounts use
+  PBKDF2 (120,000 rounds) with constant-time comparison and no account-existence leaks. New profile
+  “Maximum privacy”. The AI contract forbids logging, network code and storage outside the repositories.
+* Thinking models (Qwen3, DeepSeek-R1) no longer produce empty screens; game requests are told honestly that games
+  are not supported yet.
+
 * **App Configuration Studio** (Create page, plan review, template dialog): choose programming language, UI
   framework, data storage, architecture, minimum Android version, design, navigation, tests and extra
   functionality before generating. **Beginner Mode** picks proven settings automatically and explains why;

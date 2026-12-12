@@ -200,6 +200,19 @@ pub fn config_violations(dir: &Path, spec: &AppSpec) -> Vec<(String, String)> {
                 if code.contains(pat) { v.push((rel.clone(), format!("stores data ({pat}) although storage is 'none'"))); }
             }
         }
+        if t.no_network {
+            for pat in ["HttpURLConnection", "java.net.", "URL(", "Socket(", "okhttp", "WebView(", "openConnection("] {
+                if code.contains(pat) { v.push((rel.clone(), format!("contains network code ({pat}) although the app has no internet access"))); break; }
+            }
+        }
+        if t.storage != "none" {
+            for pat in ["filesDir", "openFileOutput", "getSharedPreferences", "externalCacheDir", "getExternalFilesDir", "MediaStore"] {
+                if code.contains(pat) { v.push((rel.clone(), format!("stores data outside the app's repositories ({pat}), bypassing the configured storage{}", if t.encrypt_data { " and its encryption" } else { "" }))); break; }
+            }
+        }
+        for pat in ["Log.d(", "Log.i(", "Log.v(", "println("] {
+            if code.contains(pat) { v.push((rel.clone(), format!("writes to the system log ({pat}); personal data must not end up in logs"))); break; }
+        }
         if !t.dark_mode && code.contains("setThemeMode(") {
             v.push((rel.clone(), "offers a theme switch although dark mode is off".into()));
         }
@@ -245,6 +258,24 @@ pub fn config_check(dir: &Path, spec: &AppSpec) -> Check {
     if java { bad.push("Java files found (configuration: Kotlin)".into()); }
     if dir.join("app/src/main/res/layout").exists() { bad.push("XML layouts found (configuration: Jetpack Compose)".into()); }
     if !t.dark_mode && spec.theme_mode != "light" { bad.push("theme is not light although dark mode is off".into()); }
+    // security & privacy
+    let manifest = read(dir, "app/src/main/AndroidManifest.xml");
+    if t.no_backup && (!manifest.contains("android:allowBackup=\"false\"") || !dir.join("app/src/main/res/xml/data_extraction_rules.xml").exists()) {
+        bad.push("backups are not switched off".into());
+    }
+    if !t.no_backup && manifest.contains("android:allowBackup=\"false\"") { bad.push("backups are off although allowed".into()); }
+    if t.no_network {
+        if manifest.contains("android.permission.INTERNET\" />") || !manifest.contains("android.permission.INTERNET\" tools:node=\"remove\"") { bad.push("the internet permission is not removed".into()); }
+    }
+    if spec.tech.storage != "none" {
+        let want = if t.encrypt_data { "encrypted = true" } else { "encrypted = false" };
+        for e in &spec.entities {
+            if !read(dir, &format!("{root}/data/{}Repository.kt", e.name)).contains(want) { bad.push(format!("{}Repository does not match 'encrypted storage: {}'", e.name, t.encrypt_data)); }
+        }
+    }
+    let settings_code: String = spec.screens.iter().filter(|s| s.kind == "settings").map(|s| read(dir, &screen_file(spec, &s.id))).collect();
+    if t.wipe_button && !settings_code.contains("AppData.eraseAll()") { bad.push("no 'Erase all data' button in the settings".into()); }
+    if t.privacy_report && (!dir.join("PRIVACY.md").exists() || !settings_code.contains("\"Privacy\"")) { bad.push("privacy report missing (PRIVACY.md or the settings section)".into()); }
     let summary = crate::android::techconfig::describe(t);
     if bad.is_empty() { ck("Project matches the chosen configuration", "passed", summary) }
     else { ck("Project matches the chosen configuration", "failed", bad.join("; ")) }
@@ -303,6 +334,34 @@ pub fn check_apk_against_spec(info: &ApkInfo, spec: &AppSpec) -> Vec<Check> {
     } else {
         v.push(ck("Android versions in the APK match", "skipped", "the Android tools did not report the versions"));
     }
+    v.extend(privacy_checks(info, spec));
+    v
+}
+
+/// Security and privacy guarantees, checked on the APK itself.
+pub fn privacy_checks(info: &ApkInfo, spec: &AppSpec) -> Vec<Check> {
+    let t = &spec.tech;
+    let mut v = vec![];
+    let aapt_ran = !info.package.is_empty();
+    if t.no_network {
+        let net: Vec<&String> = info.permissions.iter().filter(|p| p.ends_with(".INTERNET") || p.ends_with(".ACCESS_NETWORK_STATE") || p.ends_with(".ACCESS_WIFI_STATE")).collect();
+        v.push(if !aapt_ran { ck("No internet access (APK permissions)", "skipped", "the Android tools did not report the permissions") }
+            else if net.is_empty() { ck("No internet access (APK permissions)", "passed", if info.permissions.is_empty() { "the app requests no permissions at all".to_string() } else { format!("permissions: {}", info.permissions.join(", ")) }) }
+            else { ck("No internet access (APK permissions)", "failed", format!("the APK requests {}", net.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))) });
+    }
+    if t.no_backup {
+        v.push(match info.allow_backup {
+            Some(false) if info.extraction_rules => ck("Not included in backups (APK manifest)", "passed", "allowBackup=false and data extraction rules exclude everything"),
+            Some(false) => ck("Not included in backups (APK manifest)", "passed", "allowBackup=false"),
+            Some(true) => ck("Not included in backups (APK manifest)", "failed", "allowBackup is true"),
+            None => ck("Not included in backups (APK manifest)", "skipped", "the compiled manifest could not be read"),
+        });
+    }
+    v.push(match &info.trackers {
+        Some(found) if found.is_empty() => ck("No trackers, ads or Google Play Services (app code scanned)", "passed", format!("{} known signatures checked", crate::pipeline::apk::TRACKER_SIGNATURES.len())),
+        Some(found) => ck("No trackers, ads or Google Play Services (app code scanned)", "failed", format!("found: {}", found.join(", "))),
+        None => ck("No trackers, ads or Google Play Services (app code scanned)", "skipped", "the app code could not be read"),
+    });
     v
 }
 
@@ -422,6 +481,19 @@ mod tests {
         assert!(!p.join(format!("{root}/ui/viewmodel")).exists());
         assert!(!p.join("app/src/androidTest").join(simple.package_path()).exists());
         assert_eq!(config_check(&p, &simple).status, "passed", "{}", config_check(&p, &simple).detail);
+    }
+
+    #[test]
+    fn privacy_checks_on_the_apk() {
+        let spec = crate::android::templates::spec("todo", "", "").unwrap();
+        let mut info = ApkInfo { package: spec.package.clone(), allow_backup: Some(false), extraction_rules: true, trackers: Some(vec![]), ..Default::default() };
+        let c = privacy_checks(&info, &spec);
+        assert!(c.iter().all(|x| x.status == "passed"), "{c:?}");
+        info.permissions = vec!["android.permission.INTERNET".into()];
+        info.allow_backup = Some(true);
+        info.trackers = Some(vec!["Firebase".into()]);
+        let c = privacy_checks(&info, &spec);
+        assert_eq!(c.iter().filter(|x| x.status == "failed").count(), 3, "{c:?}");
     }
 
     #[test]

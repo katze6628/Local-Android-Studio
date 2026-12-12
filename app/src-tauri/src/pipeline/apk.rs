@@ -32,6 +32,59 @@ pub struct ApkInfo {
     pub signer: String,
     pub debug_signed: bool,
     pub size: u64,
+    /// Permissions the APK requests (from aapt2).
+    pub permissions: Vec<String>,
+    /// android:allowBackup from the compiled manifest (None = not read).
+    pub allow_backup: Option<bool>,
+    /// The compiled manifest has data extraction rules (Android 12+ backup/transfer rules).
+    pub extraction_rules: bool,
+    /// Tracker / proprietary SDK signatures found in the app code (None = code not scanned).
+    pub trackers: Option<Vec<String>>,
+}
+
+/// Code signatures of trackers, analytics, ads and proprietary Google services, as type descriptors in DEX
+/// files (in the style of the Exodus Privacy signatures).
+pub const TRACKER_SIGNATURES: &[(&str, &str)] = &[
+    ("Lcom/google/android/gms/", "Google Play Services"),
+    ("Lcom/google/firebase/", "Firebase"),
+    ("Lcom/google/android/play/core/", "Google Play Core"),
+    ("Lcom/google/android/datatransport/", "Google data transport"),
+    ("Lcom/crashlytics/", "Crashlytics"),
+    ("Lcom/facebook/", "Facebook SDK"),
+    ("Lcom/appsflyer/", "AppsFlyer"),
+    ("Lcom/adjust/sdk/", "Adjust"),
+    ("Lcom/mixpanel/", "Mixpanel"),
+    ("Lcom/amplitude/", "Amplitude"),
+    ("Lcom/segment/analytics/", "Segment"),
+    ("Lcom/flurry/", "Flurry"),
+    ("Lcom/onesignal/", "OneSignal"),
+    ("Lio/sentry/", "Sentry"),
+    ("Lcom/bugsnag/", "Bugsnag"),
+    ("Lcom/microsoft/appcenter/", "App Center"),
+    ("Lcom/unity3d/ads/", "Unity Ads"),
+    ("Lcom/applovin/", "AppLovin"),
+    ("Lcom/ironsource/", "ironSource"),
+    ("Lcom/huawei/hms/", "Huawei Mobile Services"),
+];
+
+/// Scans every classes*.dex in the APK for tracker signatures. None when the APK could not be read.
+pub fn scan_trackers(path: &Path) -> Option<Vec<String>> {
+    let f = std::fs::File::open(path).ok()?;
+    let mut zip = zip::ZipArchive::new(f).ok()?;
+    let mut found: Vec<String> = vec![];
+    let mut scanned = 0;
+    for i in 0..zip.len() {
+        let mut e = zip.by_index(i).ok()?;
+        let name = e.name().to_string();
+        if !(name.starts_with("classes") && name.ends_with(".dex")) { continue; }
+        let mut buf = Vec::new();
+        if e.read_to_end(&mut buf).is_err() { return None; }
+        scanned += 1;
+        for (sig, label) in TRACKER_SIGNATURES {
+            if !found.iter().any(|x| x == label) && buf.windows(sig.len()).any(|w| w == sig.as_bytes()) { found.push(label.to_string()); }
+        }
+    }
+    if scanned == 0 { None } else { Some(found) }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +174,7 @@ pub async fn validate(path: &Path, expected_package: &str, s: &Settings) -> Vali
             info.target_sdk = out.lines().find(|l| l.starts_with("targetSdkVersion:")).map(|l| l.trim_start_matches("targetSdkVersion:").trim_matches(|c| c == '\'' || c == ' ').to_string()).unwrap_or_default();
             info.label = out.lines().find(|l| l.starts_with("application-label:")).map(|l| l.trim_start_matches("application-label:").trim_matches('\'').to_string()).unwrap_or_default();
             info.launchable_activity = out.lines().find(|l| l.starts_with("launchable-activity:")).map(|l| badging_value(l, "name")).unwrap_or_default();
+            info.permissions = out.lines().filter(|l| l.starts_with("uses-permission:")).map(|l| badging_value(l, "name")).filter(|p| !p.is_empty()).collect();
             checks.push(ck("Inspected with aapt2 (valid Android package)", "passed", format!("{} {} (versionCode {})", info.package, info.version_name, info.version_code)));
             if info.package == expected_package {
                 checks.push(ck("Package name is correct", "passed", info.package.clone()));
@@ -141,6 +195,17 @@ pub async fn validate(path: &Path, expected_package: &str, s: &Settings) -> Vali
         }
         Err(e) => checks.push(ck("Inspected with aapt2 (valid Android package)", "skipped", e.to_string())),
     }
+    // compiled manifest: backup settings
+    if let Ok(r) = run(&Program::Aapt2(dir.clone(), vec!["dump".into(), "xmltree".into(), "--file".into(), "AndroidManifest.xml".into(), p.clone()]), s, RunOpts { timeout: Duration::from_secs(60), ..Default::default() }).await {
+        if r.ok() {
+            for l in r.output.lines() {
+                if l.contains(":allowBackup(") { info.allow_backup = Some(l.trim_end().ends_with("=true") || l.contains("=0xffffffff")); }
+                if l.contains(":dataExtractionRules(") { info.extraction_rules = true; }
+            }
+            if info.allow_backup.is_none() && r.output.contains("E: application") { info.allow_backup = Some(true); } // Android's default
+        }
+    }
+    info.trackers = scan_trackers(path);
     // apksigner verify
     match run(&Program::Apksigner(dir, vec!["verify".into(), "--verbose".into(), "--print-certs".into(), p]), s, RunOpts { timeout: Duration::from_secs(60), ..Default::default() }).await {
         Ok(r) if r.ok() => {

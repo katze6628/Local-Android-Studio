@@ -177,6 +177,9 @@ impl Engine {
     pub async fn propose_spec(&self, prompt: &str, cfg: &UserConfig) -> AppResult<SpecProposal> {
         let ai = self.ai_for("analysis")?;
         self.stage("analysis", "running", "Understanding the request");
+        if looks_like_game(prompt) {
+            self.explain("analysis", "warning", "Games (moving graphics, physics, levels you play) can't be made yet. I build apps made of lists, forms, overviews and statistics — so you'll get that kind of app based on your description.");
+        }
         let analysis = self.ask_json(&ai, "analysis", vec![Message::system(prompts::ANALYSIS_SYSTEM), Message::user(prompt)]).await?;
         let questions: Vec<String> = analysis["questions"].as_array().map(|a| a.iter().filter_map(|q| q.as_str().map(String::from)).filter(|q| !q.trim().is_empty()).take(2).collect()).unwrap_or_default();
         self.stage("analysis", "ok", format!("{} features, {} screens identified", analysis["features"].as_array().map(|a| a.len()).unwrap_or(0), analysis["screens"].as_array().map(|a| a.len()).unwrap_or(0)));
@@ -640,10 +643,20 @@ impl Engine {
                 .map(|c| format!("{}: {}", c.name, c.detail)).collect();
             report.message = format!("The build produced a file, but it could not be verified as a valid APK:\n{}", failed.join("\n"));
             self.stage("apk", "failed", report.message.clone());
-            report.plain = Some(crate::explain::Plain {
-                title: "The app file could not be confirmed as a valid Android app".into(),
-                explanation: "The app was built, but the final checks of the app file did not pass, so I'm not offering it for download. This is usually caused by incomplete Android tools.".into(),
-                what_you_can_do: vec!["Run ./setup-check.sh to check the Android tools, then press “Try again”.".into()],
+            let privacy_failed: Vec<String> = v.checks.iter().filter(|c| c.status == "failed" && (c.name.starts_with("No internet") || c.name.starts_with("Not included in backups") || c.name.starts_with("No trackers")))
+                .map(|c| format!("{} ({})", c.name, c.detail)).collect();
+            report.plain = Some(if !privacy_failed.is_empty() {
+                crate::explain::Plain {
+                    title: "The app doesn't meet your privacy settings".into(),
+                    explanation: format!("The app was built, but the check of the finished app file found a problem with your security and privacy choices, so I'm not offering it for download: {}.", privacy_failed.join("; ")),
+                    what_you_can_do: vec!["Press “Try again”. If it happens again, open “Technical details” and report it — this should never happen with the generated code.".into()],
+                }
+            } else {
+                crate::explain::Plain {
+                    title: "The app file could not be confirmed as a valid Android app".into(),
+                    explanation: "The app was built, but the final checks of the app file did not pass, so I'm not offering it for download. This is usually caused by incomplete Android tools.".into(),
+                    what_you_can_do: vec!["Run ./setup-check.sh to check the Android tools, then press “Try again”.".into()],
+                }
             });
             report.quality = project_check::quality_level(true, false, None, None);
             row.message = report.message.clone();
@@ -691,4 +704,22 @@ fn feature_report(spec: &AppSpec, screens: &[ScreenReport]) -> Vec<Value> {
         "name": i, "description": "External online service", "screens": [], "status": "not implemented",
         "detail": ["Generated apps work offline and store data locally; connecting to this online service was not implemented."],
     }))).collect()
+}
+
+/// True when the description asks for a game, which the generator can not make (it builds data apps).
+pub fn looks_like_game(prompt: &str) -> bool {
+    let p = format!(" {} ", prompt.to_lowercase());
+    ["game", "spel ", "spelletje", "platformer", "arcade", "shooter", "racing", "multiplayer", "physics", "sprite"]
+        .iter().any(|w| p.contains(w)) && !p.contains("score tracker") && !p.contains("scoreboard")
+}
+
+#[cfg(test)]
+mod game_tests {
+    #[test]
+    fn detects_games() {
+        assert!(super::looks_like_game("Make a ball rolling game with levels"));
+        assert!(super::looks_like_game("Maak een spel waarin je een bal rolt"));
+        assert!(!super::looks_like_game("A to-do app with priorities"));
+        assert!(!super::looks_like_game("Een klok app met wekker"));
+    }
 }

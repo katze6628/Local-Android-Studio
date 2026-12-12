@@ -458,13 +458,42 @@ fn settings(spec: &AppSpec, s: &Screen) -> String {
         }
         o.push_str("            }\n");
     }
+    if spec.tech.privacy_report {
+        o.push_str("            SectionHeader(\"Privacy\")\n            AppCard {\n");
+        for line in privacy_lines(spec) {
+            o.push_str(&format!("                Row(verticalAlignment = Alignment.Top) {{\n                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp).padding(top = 2.dp), tint = MaterialTheme.colorScheme.primary)\n                    Spacer(Modifier.width(8.dp))\n                    Text({}, style = MaterialTheme.typography.bodyMedium)\n                }}\n                Spacer(Modifier.height(4.dp))\n", kt_string(&line)));
+        }
+        o.push_str("            }\n");
+    }
+    if spec.tech.wipe_button {
+        o.push_str("            AppButton(text = \"Erase all data\", icon = Icons.Filled.Delete, modifier = Modifier.fillMaxWidth(), onClick = { confirmClear = \"__ALL__\" })\n");
+    }
     o.push_str(&format!("            SectionHeader(\"About\")\n            AppCard {{\n                Text({}, style = MaterialTheme.typography.titleMedium)\n                Text(\"Version 1.0 · Made with Local Android Studio\", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n            }}\n        }}\n    }}\n\n", kt_string(&spec.name)));
-    o.push_str("    confirmClear?.let { which ->\n        ConfirmDialog(\n            title = \"Delete all data?\",\n            text = \"All entries will be removed from this device.\",\n            onConfirm = {\n                when (which) {\n");
+    o.push_str("    confirmClear?.let { which ->\n        ConfirmDialog(\n            title = if (which == \"__ALL__\") \"Erase all data?\" else \"Delete all data?\",\n            text = if (which == \"__ALL__\") \"Every item, every setting and the encryption key are deleted from this device. This cannot be undone.\" else \"All entries will be removed from this device.\",\n            confirmLabel = if (which == \"__ALL__\") \"Erase\" else \"Delete\",\n            onConfirm = {\n                when (which) {\n");
+    if spec.tech.wipe_button {
+        o.push_str(&format!("                    \"__ALL__\" -> {{\n                        AppData.eraseAll()\n                        nav.replaceAll(Routes.Start)\n                    }}\n"));
+    }
     for e in &spec.entities {
         o.push_str(&format!("                    \"{}\" -> AppData.{}.clear()\n", e.name, repo_property(&e.name)));
     }
     o.push_str("                }\n            },\n            onDismiss = { confirmClear = null },\n        )\n    }\n}\n");
     o
+}
+
+/// Short, true statements about the app's privacy, from the configuration (shown in the settings screen).
+pub fn privacy_lines(spec: &AppSpec) -> Vec<String> {
+    let t = &spec.tech;
+    let mut v = vec![];
+    v.push(match (t.storage.as_str(), t.encrypt_data) {
+        ("none", _) => "Nothing is saved; your entries disappear when the app closes.".to_string(),
+        (_, true) => "Your data is stored only on this phone, encrypted with a key that never leaves it.".to_string(),
+        _ => "Your data is stored only on this phone.".to_string(),
+    });
+    if t.no_network { v.push("This app has no internet access and cannot send anything.".into()); }
+    if t.no_backup { v.push("Your data is not included in backups or copied to other phones.".into()); }
+    v.push("No trackers, analytics or ads.".into());
+    if spec.permissions.is_empty() { v.push("No access to location, camera, contacts or files.".into()); }
+    v
 }
 
 fn login(spec: &AppSpec, s: &Screen) -> String {
@@ -541,7 +570,7 @@ fn register(spec: &AppSpec, s: &Screen) -> String {
             OutlinedTextField(
                 value = password,
                 onValueChange = {{ password = it }},
-                label = {{ Text("Password (min. 6 characters)") }},
+                label = {{ Text("Password (min. 8 characters)") }},
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
