@@ -19,7 +19,8 @@ type Props = {
 };
 
 const BOOL_KEYS = ["unit_tests", "ui_tests", "offline", "api", "multilingual", "dark_mode",
-  "encrypt_data", "no_backup", "no_network", "wipe_button", "privacy_report"] as const;
+  "encrypt_data", "no_backup", "no_network", "wipe_button", "privacy_report",
+  "block_screenshots", "hardened", "incognito_keyboard", "wipe_after_failures", "duress_pin"] as const;
 
 function minSdkProsCons(api: number): { pros: string[]; cons: string[] } {
   if (api <= 24) return { pros: ["Installs on almost every Android phone still in use"], cons: ["Some newer Android features need a fallback"] };

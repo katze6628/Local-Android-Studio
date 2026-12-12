@@ -42,6 +42,19 @@ pub struct TechConfig {
     pub wipe_button: bool,
     /// Privacy overview in the app's settings and PRIVACY.md in the project.
     pub privacy_report: bool,
+    /// none | pin | pin_biometric
+    pub app_lock: String,
+    /// FLAG_SECURE: no screenshots, screen recording or preview in recent apps.
+    pub block_screenshots: bool,
+    /// Minimal attack surface: only the start screen reachable from outside, no task hijacking, no cleartext
+    /// traffic, touches ignored while another app draws over this one.
+    pub hardened: bool,
+    /// The keyboard is asked not to learn or suggest from what is typed.
+    pub incognito_keyboard: bool,
+    /// Erase everything after 10 wrong PINs (needs the app lock).
+    pub wipe_after_failures: bool,
+    /// A second "duress" PIN that silently erases everything (needs the app lock).
+    pub duress_pin: bool,
 }
 
 impl Default for TechConfig {
@@ -69,6 +82,12 @@ impl Default for TechConfig {
             no_network: true,
             wipe_button: true,
             privacy_report: true,
+            app_lock: "none".into(),
+            block_screenshots: false,
+            hardened: true,
+            incognito_keyboard: true,
+            wipe_after_failures: false,
+            duress_pin: false,
         }
     }
 }
@@ -221,9 +240,35 @@ pub fn catalog() -> Vec<Category> {
             opt("wipe_button", "Erase all data button", A, "A button in the settings that deletes every item, every setting and the encryption key.",
                 &["Users can remove everything in one step", "Destroying the key makes leftovers unreadable"],
                 &["Cannot be undone (the app asks for confirmation)"]),
+            opt("hardened", "Minimal attack surface", A, "Only the start screen can be opened by other apps, no task hijacking (StrandHogg), unencrypted network traffic forbidden, and taps are ignored while another app draws over this one (tapjacking).",
+                &["Closes the most common ways other apps attack an app", "Checked in the APK: every other component is closed"],
+                &["Other apps cannot share content into this app"]),
+            opt("incognito_keyboard", "Incognito keyboard", A, "Every text field asks the keyboard not to learn, remember or suggest what is typed.",
+                &["What you type does not end up in the keyboard's dictionary or cloud", "Works with every text field in the app"],
+                &["No word suggestions or autocorrect", "A keyboard app can still ignore the request; use a trusted keyboard"]),
+            opt("block_screenshots", "Block screenshots", A, "No screenshots or screen recordings, and the app's content is hidden in the recent-apps overview.",
+                &["Content cannot be captured by screenshots, recordings or casting", "Nothing visible when switching apps"],
+                &["Users cannot take screenshots of their own data either"]),
+            opt("wipe_after_failures", "Erase after 10 wrong PINs", A, "After 10 wrong PINs in a row everything is erased, including the encryption key.",
+                &["Guessing the PIN is useless", "Waiting times between attempts make guessing even slower"],
+                &["A forgotten PIN means losing the data", "Needs the app lock"]),
+            opt("duress_pin", "Duress PIN", A, "A second PIN that looks like it unlocks the app but silently erases everything first.",
+                &["Protection when someone forces you to unlock", "Nothing shows that data was erased"],
+                &["Typing it by mistake erases your data", "Needs the app lock"]),
             opt("privacy_report", "Privacy report", A, "A privacy overview in the app's settings and a PRIVACY.md in the project: what is stored, where, and what the app can not do.",
                 &["Users see exactly what happens with their data", "Generated from the configuration and checked against the APK"],
                 &["None worth mentioning"]),
+        ]},
+        Category { key: "app_lock", label: "App lock", kind: "one", help: "Protect the app with its own PIN. It locks every time the app leaves the screen.", options: vec![
+            opt("none", "No app lock", A, "The app opens directly; the phone's own screen lock protects it.",
+                &["Fastest to use"],
+                &["Anyone with the unlocked phone can open the app"]),
+            opt("pin", "PIN", A, "A PIN of at least 6 digits, stored as a PBKDF2 hash. Waiting times grow after wrong attempts, also after restarting the app.",
+                &["Protects the app even when the phone is unlocked", "Guessing is slowed down"],
+                &["One more step every time you open the app"]),
+            opt("pin_biometric", "PIN + fingerprint", A, "Unlock with your fingerprint (strong biometrics only), with the PIN as fallback.",
+                &["Quick and still protected", "Only strong (class 3) biometrics are accepted"],
+                &["Adds the AndroidX Biometric library (Apache-2.0)"]),
         ]},
     ]
 }
@@ -309,6 +354,18 @@ pub fn check(c: &TechConfig, main_screens: usize, target_sdk: u32) -> Vec<Issue>
     if !c.no_network {
         warn("info", vec!["no_network"], "The app may get internet access if its plan needs it; with “No internet access” this is impossible.");
     }
+    if !matches!(c.app_lock.as_str(), "none" | "pin" | "pin_biometric") {
+        warn("error", vec!["app_lock"], &format!("Unknown app lock '{}'.", c.app_lock));
+    }
+    if c.app_lock == "none" && (c.wipe_after_failures || c.duress_pin) {
+        warn("error", vec!["app_lock", if c.duress_pin { "duress_pin" } else { "wipe_after_failures" }], "“Erase after 10 wrong PINs” and “Duress PIN” need the app lock.");
+    }
+    if c.app_lock != "none" && !c.wipe_button && c.duress_pin {
+        warn("info", vec!["duress_pin"], "The duress PIN erases data even without the erase button.");
+    }
+    if c.app_lock != "none" && c.storage == "json" && !c.encrypt_data {
+        warn("warning", vec!["app_lock", "encrypt_data"], "The app lock hides the screens, but without encrypted storage the files themselves are readable.");
+    }
     if c.architecture == "mvvm" && c.storage == "none" {
         warn("info", vec!["architecture", "storage"], "MVVM keeps screen state during rotation, but data is still lost when the app closes.");
     }
@@ -340,6 +397,12 @@ pub fn sanitize(c: &TechConfig) -> (TechConfig, Vec<String>) {
     if out.api { notes.push("API integrations are not available yet; turned off.".into()); out.api = false; }
     if out.multilingual { notes.push("Multiple languages are not available yet; turned off.".into()); out.multilingual = false; }
     if !out.offline { out.offline = true; }
+    if !matches!(out.app_lock.as_str(), "none" | "pin" | "pin_biometric") { out.app_lock = "none".into(); }
+    if out.app_lock == "none" && (out.wipe_after_failures || out.duress_pin) {
+        notes.push("Erase-after-wrong-PINs and the duress PIN need the app lock; they were turned off.".into());
+        out.wipe_after_failures = false;
+        out.duress_pin = false;
+    }
     if out.min_sdk == 0 { out.min_sdk = d.min_sdk; }
     out.min_sdk = out.min_sdk.clamp(MIN_SDK_RANGE.0, MIN_SDK_RANGE.1);
     if !matches!(out.mode.as_str(), "beginner" | "advanced") { out.mode = "beginner".into(); }
@@ -376,8 +439,9 @@ pub fn builtin_profiles() -> Vec<(&'static str, &'static str, TechConfig)> {
             TechConfig { mode: "advanced".into(), architecture: "mvvm".into(), navigation: "drawer".into(), ..d.clone() }),
         ("Lightweight tool", "No stored data, tabs, no tests: for calculators and small tools.",
             TechConfig { mode: "advanced".into(), storage: "none".into(), navigation: "tabs".into(), unit_tests: false, ui_tests: false, encrypt_data: false, ..d.clone() }),
-        ("Maximum privacy", "Every security and privacy option, MVVM and all tests.",
-            TechConfig { mode: "advanced".into(), architecture: "mvvm".into(), ..d.clone() }),
+        ("Maximum privacy", "Every security and privacy option: PIN + fingerprint lock, duress PIN, erase after 10 wrong PINs, no screenshots, MVVM and all tests.",
+            TechConfig { mode: "advanced".into(), architecture: "mvvm".into(), app_lock: "pin_biometric".into(), block_screenshots: true,
+                wipe_after_failures: true, duress_pin: true, ..d.clone() }),
     ]
 }
 
@@ -393,6 +457,12 @@ pub fn describe(c: &TechConfig) -> String {
     if c.no_network { privacy.push("no internet"); }
     if c.wipe_button { privacy.push("erase button"); }
     if c.privacy_report { privacy.push("privacy report"); }
+    match c.app_lock.as_str() { "pin" => privacy.push("PIN lock"), "pin_biometric" => privacy.push("PIN + fingerprint lock"), _ => {} }
+    if c.block_screenshots { privacy.push("no screenshots"); }
+    if c.hardened { privacy.push("minimal attack surface"); }
+    if c.incognito_keyboard { privacy.push("incognito keyboard"); }
+    if c.wipe_after_failures { privacy.push("erase after 10 wrong PINs"); }
+    if c.duress_pin { privacy.push("duress PIN"); }
     format!("{} + {}, storage: {}, architecture: {}, minimum API {}, design: {}, navigation: {}, tests: {}, dark mode: {}, privacy: {}",
         label("language", &c.language), label("ui", &c.ui), label("storage", &c.storage), label("architecture", &c.architecture),
         c.min_sdk, label("design", &c.design), label("navigation", &c.navigation),

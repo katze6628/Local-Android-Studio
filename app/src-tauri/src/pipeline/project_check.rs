@@ -213,6 +213,9 @@ pub fn config_violations(dir: &Path, spec: &AppSpec) -> Vec<(String, String)> {
         for pat in ["Log.d(", "Log.i(", "Log.v(", "println("] {
             if code.contains(pat) { v.push((rel.clone(), format!("writes to the system log ({pat}); personal data must not end up in logs"))); break; }
         }
+        for pat in ["clearFlags(", "FLAG_SECURE", "AppLock.unlock", "AppLock.reset", "AppLock.setPin", "filterTouchesWhenObscured"] {
+            if code.contains(pat) { v.push((rel.clone(), format!("changes the app's security settings ({pat})"))); break; }
+        }
         if !t.dark_mode && code.contains("setThemeMode(") {
             v.push((rel.clone(), "offers a theme switch although dark mode is off".into()));
         }
@@ -275,6 +278,21 @@ pub fn config_check(dir: &Path, spec: &AppSpec) -> Check {
     }
     let settings_code: String = spec.screens.iter().filter(|s| s.kind == "settings").map(|s| read(dir, &screen_file(spec, &s.id))).collect();
     if t.wipe_button && !settings_code.contains("AppData.eraseAll()") { bad.push("no 'Erase all data' button in the settings".into()); }
+    let activity = read(dir, &format!("{root}/MainActivity.kt"));
+    if (t.app_lock != "none") != activity.contains("LockGate {") { bad.push(format!("app lock does not match '{}'", t.app_lock)); }
+    if t.app_lock != "none" && !activity.contains("AppLock.lock()") { bad.push("the app does not lock when it leaves the screen".into()); }
+    if (t.app_lock == "pin_biometric") != gradle.contains("androidx.biometric:biometric") { bad.push("fingerprint unlock library does not match the configuration".into()); }
+    if t.block_screenshots != activity.contains("FLAG_SECURE") { bad.push("screenshot blocking does not match the configuration".into()); }
+    if t.incognito_keyboard != activity.contains("IncognitoKeyboard {") { bad.push("incognito keyboard does not match the configuration".into()); }
+    if t.hardened && (!activity.contains("filterTouchesWhenObscured = true") || !manifest.contains("android:usesCleartextTraffic=\"false\"") || !manifest.contains("android:taskAffinity=\"\"")) {
+        bad.push("minimal attack surface is not fully applied".into());
+    }
+    if t.app_lock != "none" {
+        let lock_code = read(dir, &format!("{root}/security/AppLock.kt"));
+        if t.wipe_after_failures != lock_code.contains("const val WIPE_AFTER = 10") { bad.push("erase-after-wrong-PINs does not match the configuration".into()); }
+        if t.duress_pin != lock_code.contains("const val DURESS_ENABLED = true") { bad.push("duress PIN does not match the configuration".into()); }
+        if !settings_code.contains("LockSettings()") && spec.screens.iter().any(|s| s.kind == "settings") { bad.push("the settings screen has no app-lock section".into()); }
+    }
     if t.privacy_report && (!dir.join("PRIVACY.md").exists() || !settings_code.contains("\"Privacy\"")) { bad.push("privacy report missing (PRIVACY.md or the settings section)".into()); }
     let summary = crate::android::techconfig::describe(t);
     if bad.is_empty() { ck("Project matches the chosen configuration", "passed", summary) }

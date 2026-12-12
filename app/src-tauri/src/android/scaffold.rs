@@ -85,7 +85,26 @@ pub fn generate(spec: &AppSpec) -> Generated {
     f.push(("app/src/main/res/drawable-anydpi-v26/ic_launcher.xml".into(), ICON_ADAPTIVE.into()));
 
     // Kotlin
-    f.push((format!("{root}/MainActivity.kt"), fill(MAIN_ACTIVITY, &[("PKG", pkg)])));
+    f.push((format!("{root}/MainActivity.kt"), main_activity(spec)));
+    let t = &spec.tech;
+    if t.app_lock != "none" {
+        f.push((format!("{root}/security/AppLock.kt"), fill(include_str!("kt/AppLock.kt"), &[("PKG", pkg),
+            ("WIPE_AFTER", if t.wipe_after_failures { "10" } else { "0" }), ("DURESS", if t.duress_pin { "true" } else { "false" }),
+            ("BIOMETRIC", if t.app_lock == "pin_biometric" { "true" } else { "false" })])));
+        let bio = t.app_lock == "pin_biometric";
+        f.push((format!("{root}/security/LockScreen.kt"), fill(include_str!("kt/LockScreen.kt"), &[("PKG", pkg),
+            ("BIOMETRIC_IMPORTS", if bio { BIOMETRIC_IMPORTS } else { "" }),
+            ("BIOMETRIC_AUTO", if bio { "    LaunchedEffect(Unit) { showBiometricPrompt(context) }" } else { "    context.hashCode()" }),
+            ("BIOMETRIC_BUTTON", if bio { BIOMETRIC_BUTTON } else { "" }),
+            ("BIOMETRIC_HELPER", if bio { BIOMETRIC_HELPER } else { "" }),
+            ("DURESS_DOC", if t.duress_pin { " and manage the duress PIN" } else { "" })])));
+    }
+    if t.incognito_keyboard {
+        f.push((format!("{root}/security/Incognito.kt"), fill(include_str!("kt/Incognito.kt"), &[("PKG", pkg)])));
+    }
+    if t.hardened {
+        f.push(("app/src/main/res/xml/network_security_config.xml".into(), include_str!("kt/NetworkSecurityConfig.xml").into()));
+    }
     f.push((format!("{root}/data/AppData.kt"), app_data(spec)));
     f.push((format!("{root}/data/AppSettings.kt"), fill(APP_SETTINGS, &[("PKG", pkg), ("THEME", &spec.theme_mode)])));
     if spec.has_auth() {
@@ -329,7 +348,7 @@ dependencies {{
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.navigation:navigation-compose:{nav}")
-{extra}    debugImplementation("androidx.compose.ui:ui-tooling")
+{extra}{extra2}    debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:{junit}")
     androidTestImplementation("androidx.test.ext:junit:{tx}")
     androidTestImplementation("androidx.test:runner:{trun}")
@@ -338,6 +357,7 @@ dependencies {{
 "#, extra = if spec.tech.architecture == "mvvm" {
             format!("    implementation(\"androidx.lifecycle:lifecycle-viewmodel-compose:{}\")\n", v::LIFECYCLE)
         } else { String::new() },
+        extra2 = if spec.tech.app_lock == "pin_biometric" { "    implementation(\"androidx.biometric:biometric:1.1.0\")\n" } else { "" },
         uitest = if spec.tech.ui_tests {
             "    androidTestImplementation(composeBom)\n    androidTestImplementation(\"androidx.compose.ui:ui-test-junit4\")\n    debugImplementation(\"androidx.compose.ui:ui-test-manifest\")\n".to_string()
         } else { String::new() }, tx = v::ANDROIDX_TEST_EXT_JUNIT, trun = v::ANDROIDX_TEST_RUNNER, tcore = v::ANDROIDX_TEST_CORE, pkg = spec.package, compile = v::COMPILE_SDK, min = spec.min_sdk, target = spec.target_sdk, jvm = v::JVM_TARGET,
@@ -358,6 +378,10 @@ fn manifest(spec: &AppSpec) -> String {
     let deny = if spec.tech.no_network {
         "    <!-- Configuration: no internet access. These lines also remove the permissions if a library asks for them. -->\n    <uses-permission android:name=\"android.permission.INTERNET\" tools:node=\"remove\" />\n    <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" tools:node=\"remove\" />\n"
     } else { "" };
+    let hardened_app = if spec.tech.hardened {
+        "\n        android:usesCleartextTraffic=\"false\"\n        android:networkSecurityConfig=\"@xml/network_security_config\""
+    } else { "" };
+    let hardened_activity = if spec.tech.hardened { "\n            android:taskAffinity=\"\"" } else { "" };
     let backup = if spec.tech.no_backup {
         "android:allowBackup=\"false\"\n        android:fullBackupContent=\"false\"\n        android:dataExtractionRules=\"@xml/data_extraction_rules\""
     } else { "android:allowBackup=\"true\"" };
@@ -366,7 +390,7 @@ fn manifest(spec: &AppSpec) -> String {
     xmlns:tools="http://schemas.android.com/tools">
 {perms}{deny}
     <application
-        {backup}
+        {backup}{hardened_app}
         android:icon="{icon}"
         android:roundIcon="{round}"
         android:label="@string/app_name"
@@ -374,7 +398,7 @@ fn manifest(spec: &AppSpec) -> String {
         android:theme="@style/Theme.App">
         <activity
             android:name=".MainActivity"
-            android:exported="true"{orient}
+            android:exported="true"{hardened_activity}{orient}
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -430,6 +454,79 @@ const ICON_ADAPTIVE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 
 // ------------------------------------------------------------------ Kotlin
 
+const BIOMETRIC_IMPORTS: &str = "import androidx.biometric.BiometricManager\nimport androidx.biometric.BiometricPrompt\nimport androidx.core.content.ContextCompat\nimport androidx.fragment.app.FragmentActivity\n";
+
+const BIOMETRIC_BUTTON: &str = "            if (canUseBiometrics(context)) {\n                Spacer(Modifier.height(8.dp))\n                TextButton(onClick = { showBiometricPrompt(context) }) { Text(\"Use fingerprint\") }\n            }";
+
+const BIOMETRIC_HELPER: &str = r#"
+private fun canUseBiometrics(context: Context): Boolean =
+    BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+
+/** Strong (class 3) biometrics only; the PIN stays available as the fallback. */
+private fun showBiometricPrompt(context: Context) {
+    val activity = context.findActivity() as? FragmentActivity ?: return
+    if (!canUseBiometrics(context) || AppLock.waitSeconds() > 0) return
+    val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+            AppLock.unlockWithBiometrics()
+        }
+    })
+    prompt.authenticate(
+        BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock")
+            .setSubtitle("Confirm it's you")
+            .setNegativeButtonText("Use PIN")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .build(),
+    )
+}
+"#;
+
+fn main_activity(spec: &AppSpec) -> String {
+    let t = &spec.tech;
+    let pkg = &spec.package;
+    let lock = t.app_lock != "none";
+    let base = if t.app_lock == "pin_biometric" { "FragmentActivity" } else { "ComponentActivity" };
+    let base_import = if t.app_lock == "pin_biometric" { "import androidx.fragment.app.FragmentActivity" } else { "import androidx.activity.ComponentActivity" };
+    let mut imports = vec![base_import.to_string()];
+    if t.block_screenshots { imports.push("import android.view.WindowManager".into()); }
+    if lock { imports.push(format!("import {pkg}.security.AppLock\nimport {pkg}.security.LockGate")); }
+    if t.incognito_keyboard { imports.push(format!("import {pkg}.security.IncognitoKeyboard")); }
+    let mut body = "AppRoot()".to_string();
+    if lock { body = format!("LockGate {{ {body} }}"); }
+    if t.incognito_keyboard { body = format!("IncognitoKeyboard {{ {body} }}"); }
+    format!(r#"package {pkg}
+
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+{imports}
+import {pkg}.data.AppData
+import {pkg}.navigation.AppRoot
+import {pkg}.ui.theme.AppTheme
+
+/** The app's only activity. Security settings from the configuration are applied here. */
+class MainActivity : {base}() {{
+    override fun onCreate(savedInstanceState: Bundle?) {{
+        super.onCreate(savedInstanceState)
+{secure}        AppData.init(applicationContext)
+{lock_init}        enableEdgeToEdge()
+{touch}        setContent {{
+            AppTheme {{
+                {body}
+            }}
+        }}
+    }}
+{on_stop}}}
+"#,
+        imports = imports.join("\n"),
+        secure = if t.block_screenshots { "        // Configuration: no screenshots, recordings or preview in recent apps.\n        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)\n" } else { "" },
+        lock_init = if lock { "        AppLock.init(applicationContext)\n" } else { "" },
+        touch = if t.hardened { "        // Configuration: ignore taps while another app draws over this one (tapjacking).\n        window.decorView.filterTouchesWhenObscured = true\n" } else { "" },
+        on_stop = if lock { "\n    /** The app locks whenever it leaves the screen. */\n    override fun onStop() {\n        super.onStop()\n        if (!isChangingConfigurations) AppLock.lock()\n    }\n" } else { "" })
+}
+
+#[allow(dead_code)]
 const MAIN_ACTIVITY: &str = r#"package {{PKG}}
 
 import android.os.Bundle
@@ -483,16 +580,17 @@ object AppData {{
      * Deletes everything the app has stored: all items, settings{auth_doc}, files and the encryption key
      * (so nothing that might be left behind can be decrypted). Cannot be undone.
      */
-    fun eraseAll() {{
+    fun eraseAll(keepLock: Boolean = false) {{
 {clears}        settings.clearAll()
 {auth_clear}        context.filesDir.listFiles()?.forEach {{ it.deleteRecursively() }}
         {pkg}.util.Crypto.destroyKey()
-    }}
+{lock_reset}    }}
 }}
 "#, pkg = spec.package,
         auth_doc = if spec.has_auth() { ", accounts" } else { "" },
         clears = spec.entities.iter().map(|e| format!("        {}.clear()\n", repo_property(&e.name))).collect::<String>(),
-        auth_clear = if spec.has_auth() { "        auth.clearAll()\n" } else { "" })
+        auth_clear = if spec.has_auth() { "        auth.clearAll()\n" } else { "" },
+        lock_reset = if spec.tech.app_lock != "none" { format!("        if (!keepLock) {}.security.AppLock.reset()\n", spec.package) } else { String::new() })
 }
 
 const APP_SETTINGS: &str = r#"package {{PKG}}.data
@@ -538,10 +636,8 @@ class AppSettings(context: Context) {
 const AUTH_STORE: &str = r#"package {{PKG}}.data
 
 import android.content.Context
-import java.security.MessageDigest
+import {{PKG}}.util.PasswordHash
 import java.security.SecureRandom
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.PBEKeySpec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -602,6 +698,101 @@ class AuthStore(context: Context) {
     }
 }
 
+"#;
+
+const CRYPTO_KT: &str = r#"package {{PKG}}.util
+
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.os.Build
+import android.security.keystore.KeyInfo
+import android.security.keystore.StrongBoxUnavailableException
+import java.security.KeyStore
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+
+/**
+ * Encryption of the app's stored data: AES-256-GCM with a key that is created inside the Android Keystore
+ * (hardware-backed on most phones) and can never be read out. Encrypted files start with "LAS1".
+ */
+object Crypto {
+    private const val ALIAS = "app_data_key"
+    private val MAGIC = "LAS1".toByteArray(Charsets.US_ASCII)
+
+    private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    /**
+     * The data key. It is created in the StrongBox security chip when the phone has one (Android 9+, e.g. the
+     * Titan M chip in Pixel phones), otherwise in the phone's normal Keystore (usually the secure TEE).
+     */
+    @Synchronized
+    private fun key(): SecretKey {
+        (keyStore().getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                return generate(strongBox = true)
+            } catch (e: StrongBoxUnavailableException) {
+            } catch (e: Exception) {
+            }
+        }
+        return generate(strongBox = false)
+    }
+
+    private fun generate(strongBox: Boolean): SecretKey {
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+        if (strongBox && Build.VERSION.SDK_INT >= 28) spec.setIsStrongBoxBacked(true)
+        generator.init(spec.build())
+        return generator.generateKey()
+    }
+
+    /** Where the key really lives, for the privacy overview: "StrongBox security chip", "secure hardware" or "software". */
+    @Suppress("DEPRECATION")
+    fun keyLocation(): String = try {
+        val k = key()
+        val info = SecretKeyFactory.getInstance(k.algorithm, "AndroidKeyStore").getKeySpec(k, KeyInfo::class.java) as KeyInfo
+        when {
+            Build.VERSION.SDK_INT >= 31 && info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX -> "StrongBox security chip"
+            info.isInsideSecureHardware -> "secure hardware (TEE)"
+            else -> "software Keystore"
+        }
+    } catch (e: Exception) {
+        "unknown"
+    }
+
+    fun isEncrypted(data: ByteArray): Boolean =
+        data.size > MAGIC.size + 1 && data.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)
+
+    fun encrypt(plain: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val iv = cipher.iv
+        return MAGIC + byteArrayOf(iv.size.toByte()) + iv + cipher.doFinal(plain)
+    }
+
+    fun decrypt(data: ByteArray): ByteArray {
+        val ivLength = data[MAGIC.size].toInt()
+        val start = MAGIC.size + 1
+        val iv = data.copyOfRange(start, start + ivLength)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+        return cipher.doFinal(data, start + ivLength, data.size - start - ivLength)
+    }
+
+    /** Deletes the key; everything encrypted with it becomes unreadable (used by "Erase all data"). */
+    fun destroyKey() {
+        try { keyStore().deleteEntry(ALIAS) } catch (e: Exception) { }
+    }
+}
+
 /** Password hashing with PBKDF2 (HMAC-SHA256 where available, SHA1 on Android 7). */
 object PasswordHash {
     private const val ROUNDS = 120_000
@@ -637,66 +828,6 @@ object PasswordHash {
         } finally {
             spec.clearPassword()
         }
-    }
-}
-"#;
-
-const CRYPTO_KT: &str = r#"package {{PKG}}.util
-
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
-
-/**
- * Encryption of the app's stored data: AES-256-GCM with a key that is created inside the Android Keystore
- * (hardware-backed on most phones) and can never be read out. Encrypted files start with "LAS1".
- */
-object Crypto {
-    private const val ALIAS = "app_data_key"
-    private val MAGIC = "LAS1".toByteArray(Charsets.US_ASCII)
-
-    private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-
-    @Synchronized
-    private fun key(): SecretKey {
-        (keyStore().getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build(),
-        )
-        return generator.generateKey()
-    }
-
-    fun isEncrypted(data: ByteArray): Boolean =
-        data.size > MAGIC.size + 1 && data.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)
-
-    fun encrypt(plain: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val iv = cipher.iv
-        return MAGIC + byteArrayOf(iv.size.toByte()) + iv + cipher.doFinal(plain)
-    }
-
-    fun decrypt(data: ByteArray): ByteArray {
-        val ivLength = data[MAGIC.size].toInt()
-        val start = MAGIC.size + 1
-        val iv = data.copyOfRange(start, start + ivLength)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
-        return cipher.doFinal(data, start + ivLength, data.size - start - ivLength)
-    }
-
-    /** Deletes the key; everything encrypted with it becomes unreadable (used by "Erase all data"). */
-    fun destroyKey() {
-        try { keyStore().deleteEntry(ALIAS) } catch (e: Exception) { }
     }
 }
 "#;
@@ -1718,11 +1849,109 @@ class {e}ViewModel : ViewModel() {{
 /// (bottom bar, drawer, tabs or rail), checking that it becomes the selected one.
 fn ui_test(spec: &AppSpec) -> String {
     let pkg = &spec.package;
+    let t = &spec.tech;
+    let lock = t.app_lock != "none";
     let main = spec.bottom_nav();
     let starts_on_main = main.iter().any(|s| s.id == spec.start_screen) && spec.design.navigation != "none";
     let labels: Vec<String> = if starts_on_main { main.iter().map(|s| kt_string(&s.title)).collect() } else { vec![] };
+    let mut extra = String::new();
+    if t.block_screenshots {
+        extra.push_str(r#"
+    @Test
+    fun screenshotsAreBlocked() {
+        unlockIfNeeded()
+        val flags = rule.activity.window.attributes.flags
+        assertTrue("FLAG_SECURE must be set", flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+    }
+"#);
+    }
+    if t.hardened {
+        extra.push_str(r#"
+    @Test
+    fun tapsAreIgnoredWhileObscured() {
+        unlockIfNeeded()
+        assertTrue(rule.activity.window.decorView.filterTouchesWhenObscured)
+    }
+"#);
+    }
+    if lock {
+        extra.push_str(r#"
+    @Test
+    fun appLocksWhenItLeavesTheScreen() {
+        unlockIfNeeded()
+        rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        rule.waitForIdle()
+        rule.onNodeWithTag("pin_field").assertExists()
+        unlockIfNeeded()
+    }
+
+    @Test
+    fun wrongPinDoesNotUnlock() {
+        unlockIfNeeded()
+        rule.runOnUiThread { AppLock.lock() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("pin_field").performTextInput("000000")
+        rule.onNodeWithTag("pin_submit").performClick()
+        rule.waitUntil(15_000) { rule.onAllNodesWithText("Wrong PIN", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("pin_field").assertExists()
+        unlockIfNeeded()
+    }
+"#);
+        if t.duress_pin {
+            if let Some(e) = spec.entities.first() {
+                let args: Vec<String> = e.fields.iter().filter(|f| f.ty == "String").map(|f| format!("{} = \"duress-test\"", f.name)).collect();
+                extra.push_str(&format!(r#"
+    @Test
+    fun duressPinErasesEverything() {{
+        unlockIfNeeded()
+        assertTrue(AppLock.setDuressPin(DURESS))
+        AppData.{repo}.add({e}({args}))
+        assertTrue(AppData.{repo}.all().isNotEmpty())
+        rule.runOnUiThread {{ AppLock.lock() }}
+        rule.waitForIdle()
+        enterPin(DURESS)
+        rule.waitUntil(15_000) {{ rule.onAllNodesWithTag("pin_field").fetchSemanticsNodes().isEmpty() }}
+        assertTrue("the duress PIN must erase all data", AppData.{repo}.all().isEmpty())
+        AppLock.setDuressPin(null)
+    }}
+"#, repo = repo_property(&e.name), e = e.name, args = args.join(", ")));
+            }
+        }
+    }
+    let lock_imports = if lock {
+        format!("import androidx.compose.ui.test.onAllNodesWithTag\nimport androidx.compose.ui.test.onAllNodesWithText\nimport androidx.compose.ui.test.onNodeWithTag\nimport androidx.compose.ui.test.performTextInput\nimport androidx.lifecycle.Lifecycle\nimport {pkg}.data.AppData\nimport {pkg}.data.model.*\nimport {pkg}.security.AppLock\n")
+    } else { String::new() };
+    let unlock = if lock {
+        r#"
+    /** The test's own PIN; the app is set up with it on the first start. */
+    private val PIN = "246813"
+    private val DURESS = "975310"
+
+    private fun enterPin(pin: String) {
+        rule.onNodeWithTag("pin_field").performTextInput(pin)
+        rule.onNodeWithTag("pin_submit").performClick()
+        rule.waitForIdle()
+    }
+
+    /** Sets up the PIN on the first start, or unlocks with it. */
+    private fun unlockIfNeeded() {
+        rule.waitForIdle()
+        if (rule.onAllNodesWithText("Choose a PIN").fetchSemanticsNodes().isNotEmpty()) {
+            enterPin(PIN)
+            enterPin(PIN)
+        } else if (rule.onAllNodesWithTag("pin_field").fetchSemanticsNodes().isNotEmpty()) {
+            enterPin(PIN)
+        }
+        rule.waitUntil(15_000) { rule.onAllNodesWithTag("pin_field").fetchSemanticsNodes().isEmpty() }
+    }
+"#.to_string()
+    } else {
+        "\n    private fun unlockIfNeeded() {}\n".to_string()
+    };
     format!(r#"package {pkg}
 
+import android.view.WindowManager
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
@@ -1732,12 +1961,13 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import {pkg}.navigation.NAV_STYLE
+{lock_imports}import {pkg}.navigation.NAV_STYLE
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Generated by Local Android Studio: the app starts and every main screen can be opened. */
+/** Generated by Local Android Studio: the app starts, every main screen can be opened, and the security settings work. */
 @RunWith(AndroidJUnit4::class)
 class AppUiTest {{
     @get:Rule
@@ -1745,14 +1975,16 @@ class AppUiTest {{
 
     /** Main screens in the navigation ({nav}); empty when the app starts on a sign-in screen. */
     private val mainScreens = listOf<String>({labels})
-
+{unlock}
     @Test
     fun appStarts() {{
+        unlockIfNeeded()
         rule.onRoot().assertExists()
     }}
 
     @Test
     fun everyMainScreenCanBeOpened() {{
+        unlockIfNeeded()
         for (label in mainScreens) {{
             openMenuIfDrawer()
             rule.onAllNodes(hasText(label) and hasClickAction()).onFirst().performClick()
@@ -1765,7 +1997,7 @@ class AppUiTest {{
             }}
         }}
     }}
-
+{extra}
     private fun openMenuIfDrawer() {{
         if (NAV_STYLE == "drawer") {{
             rule.onNodeWithContentDescription("Menu").performClick()
@@ -1904,6 +2136,8 @@ pub fn contract(spec: &AppSpec) -> String {
     if spec.tech.no_network { c.push_str("  No internet access: never use network code (URL, HttpURLConnection, sockets, WebView).\n"); }
     if spec.tech.wipe_button { c.push_str("  The settings screen must keep the \"Erase all data\" button that calls AppData.eraseAll() and then nav.replaceAll(Routes.Start).\n"); }
     if spec.tech.privacy_report { c.push_str("  The settings screen must keep its \"Privacy\" section.\n"); }
+    if spec.tech.app_lock != "none" { c.push_str(&format!("  App lock: never touch {}.security.AppLock (no unlocking, resetting or PIN changes in screens); the settings screen must keep its \"App lock\" section with LockSettings().\n", spec.package)); }
+    c.push_str("  Never change window flags (FLAG_SECURE) or touch filtering; MainActivity handles security.\n");
     c.push('\n');
     c.push_str(if spec.tech.storage == "none" { "DATA (package data, kept in memory while the app runs):\n" } else { "DATA (package data, everything persists on the device):\n" });
     for e in &spec.entities {

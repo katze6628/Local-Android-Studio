@@ -465,6 +465,12 @@ fn settings(spec: &AppSpec, s: &Screen) -> String {
         }
         o.push_str("            }\n");
     }
+    if spec.tech.privacy_report && spec.tech.encrypt_data && spec.tech.storage != "none" {
+        o.push_str(&format!("            val keyPlace = remember {{ {}.util.Crypto.keyLocation() }}\n            Text(\"Encryption key stored in: \" + keyPlace, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)\n", spec.package));
+    }
+    if spec.tech.app_lock != "none" {
+        o.push_str(&format!("            SectionHeader(\"App lock\")\n            AppCard {{\n                {}.security.LockSettings()\n            }}\n", spec.package));
+    }
     if spec.tech.wipe_button {
         o.push_str("            AppButton(text = \"Erase all data\", icon = Icons.Filled.Delete, modifier = Modifier.fillMaxWidth(), onClick = { confirmClear = \"__ALL__\" })\n");
     }
@@ -491,6 +497,14 @@ pub fn privacy_lines(spec: &AppSpec) -> Vec<String> {
     });
     if t.no_network { v.push("This app has no internet access and cannot send anything.".into()); }
     if t.no_backup { v.push("Your data is not included in backups or copied to other phones.".into()); }
+    match t.app_lock.as_str() {
+        "pin" => v.push("The app is locked with your PIN every time it leaves the screen.".into()),
+        "pin_biometric" => v.push("The app is locked with your PIN or fingerprint every time it leaves the screen.".into()),
+        _ => {}
+    }
+    if t.wipe_after_failures { v.push("After 10 wrong PINs everything is erased.".into()); }
+    if t.block_screenshots { v.push("Screenshots and screen recordings are blocked.".into()); }
+    if t.incognito_keyboard { v.push("The keyboard is asked not to learn what you type.".into()); }
     v.push("No trackers, analytics or ads.".into());
     if spec.permissions.is_empty() { v.push("No access to location, camera, contacts or files.".into()); }
     v

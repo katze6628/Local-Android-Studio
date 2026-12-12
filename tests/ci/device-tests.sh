@@ -34,6 +34,8 @@ for proj in "$HOME"/AndroidProjects/*/; do
   if [ "$status" = ok ] && [ ! -d "$proj/app/src/androidTest" ]; then
     echo "no UI tests in this configuration"
   elif [ "$status" = ok ]; then
+    # start the instrumented tests from a clean app (random input may have set an app-lock PIN)
+    adb shell pm clear "$pkg" >/dev/null 2>&1 || true
     # Maven Central sometimes rate-limits CI machines (HTTP 429) while test libraries are downloaded:
     # retry such download failures; real test failures are not retried.
     for try in 1 2 3 4; do
