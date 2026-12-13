@@ -567,30 +567,6 @@ class MainActivity : {base}() {{
         on_stop = if lock { "\n    /** The app locks whenever it leaves the screen. */\n    override fun onStop() {\n        super.onStop()\n        if (!isChangingConfigurations) AppLock.lock()\n    }\n" } else { "" })
 }
 
-#[allow(dead_code)]
-const MAIN_ACTIVITY: &str = r#"package {{PKG}}
-
-import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import {{PKG}}.data.AppData
-import {{PKG}}.navigation.AppRoot
-import {{PKG}}.ui.theme.AppTheme
-
-class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        AppData.init(applicationContext)
-        enableEdgeToEdge()
-        setContent {
-            AppTheme {
-                AppRoot()
-            }
-        }
-    }
-}
-"#;
 
 fn app_data(spec: &AppSpec) -> String {
     let mut repos = String::new();
