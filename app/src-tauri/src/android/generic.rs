@@ -629,3 +629,59 @@ fn custom(spec: &AppSpec, s: &Screen) -> String {
 pub fn baseline_is_complete(kind: &str) -> bool {
     !matches!(kind, "custom")
 }
+
+#[cfg(test)]
+mod robustness {
+    use crate::android::kotlin_check::check_screen;
+    use crate::android::techconfig::TechConfig;
+    use crate::android::{generic, templates};
+
+    /// The baseline screens are the fallback used whenever the AI fails, so every one of them, for every
+    /// template and a matrix of configurations, must pass the Kotlin checker with no remaining problems.
+    #[test]
+    fn every_baseline_screen_is_valid_for_every_config() {
+        let configs = vec![
+            TechConfig::default(),
+            TechConfig { architecture: "mvvm".into(), ..Default::default() },
+            TechConfig { storage: "none".into(), ..Default::default() },
+            TechConfig { app_lock: "pin_biometric".into(), duress_pin: true, wipe_after_failures: true, block_screenshots: true, ..Default::default() },
+            TechConfig { navigation: "drawer".into(), retention: "90d".into(), ..Default::default() },
+            TechConfig { navigation: "tabs".into(), encrypt_data: false, ..Default::default() },
+        ];
+        for t in templates::list() {
+            for cfg in &configs {
+                let spec = templates::spec_with(t.id, "", "", Some(cfg.clone())).unwrap();
+                for s in &spec.screens {
+                    let base = generic::baseline_screen(&spec, s);
+                    assert!(!base.contains("{{"), "{}::{} leaves a placeholder for {:?}", t.id, s.id, cfg.storage);
+                    let r = check_screen(&spec, s, &base);
+                    assert!(r.problems.is_empty(), "{}::{} ({:?}/{}): {:?}", t.id, s.id, cfg.architecture, cfg.navigation, r.problems);
+                }
+            }
+        }
+    }
+
+    /// Odd specs must never panic and must never leave template placeholders.
+    #[test]
+    fn odd_specs_do_not_panic() {
+        use crate::android::spec::normalize;
+        use crate::android::spec::UserConfig;
+        use serde_json::json;
+        let cases = vec![
+            json!({}),
+            json!({"app_name": "", "entities": []}),
+            json!({"entities": [{"name": "class", "fields": [{"name": "val", "type": "String"}, {"name": "val", "type": "Int"}]}]}),
+            json!({"entities": [{"name": "Thing", "fields": []}], "screens": []}),
+            json!({"entities": [{"name": "Ünïcødé Thing!!", "fields": [{"name": "123", "type": "weird"}]}]}),
+            json!({"entities": [{"name": "A", "fields": [{"name": "b", "type": "Relation", "target": "Nope"}]}]}),
+            json!({"app_name": "X".repeat(500), "entities": [{"name": "E", "fields": [{"name": "f", "type": "Choice", "options": []}]}]}),
+        ];
+        for raw in cases {
+            let (spec, _) = normalize(&raw, &UserConfig::default(), "an app");
+            let g = crate::android::scaffold::generate(&spec);
+            for (name, code) in &g.files {
+                assert!(!code.contains("{{"), "placeholder in {name}");
+            }
+        }
+    }
+}

@@ -126,7 +126,7 @@ impl Engine {
         }
         for id in &new_ids {
             self.check_cancel()?;
-            let s = spec.screen(id).unwrap();
+            let Some(s) = spec.screen(id) else { continue };
             let rel = screen_file(&spec, id);
             let baseline = baseline_screen(&spec, s);
             fallbacks.insert(rel.clone(), baseline.clone());
@@ -146,7 +146,7 @@ impl Engine {
         let c = contract(&spec);
         for (id, instructions) in &modify {
             self.check_cancel()?;
-            let s = spec.screen(id).unwrap();
+            let Some(s) = spec.screen(id) else { continue };
             let rel = screen_file(&spec, id);
             let path = inside(&dir, &rel)?;
             let current = std::fs::read_to_string(&path).unwrap_or_else(|_| baseline_screen(&spec, s));
