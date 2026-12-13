@@ -179,6 +179,12 @@ pub const ALLOWED_PERMISSIONS: &[&str] = &[
     "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.SCHEDULE_EXACT_ALARM", "android.permission.READ_MEDIA_IMAGES",
 ];
 
+/// Words that truly cannot be a Kotlin local `val` name. Tool input names are only renamed for these
+/// (ordinary names like `value`, `from`, `to`, `count` are fine as locals, unlike entity fields).
+const HARD_KEYWORDS: &[&str] = &["val", "var", "fun", "is", "in", "as", "if", "else", "when", "for", "while",
+    "do", "class", "object", "this", "super", "return", "true", "false", "null", "package", "import",
+    "interface", "throw", "try", "catch", "typealias", "typeof", "break", "continue"];
+
 const KOTLIN_RESERVED: &[&str] = &[
     "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null", "object",
     "package", "return", "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var", "when", "while",
@@ -622,6 +628,26 @@ fn default_icon_for(kind: &str) -> &'static str {
         "settings" => "Settings", "login" => "Lock", "register" => "Person", _ => "Star" }
 }
 
+/// Replace whole-word occurrences of a variable name in a formula (used when an input name is a Kotlin keyword).
+fn rename_var(formula: &str, from: &str, to: &str) -> String {
+    let b = formula.as_bytes();
+    let mut o = String::with_capacity(formula.len());
+    let mut i = 0;
+    let ident = |c: u8| (c as char).is_ascii_alphanumeric() || c == b'_';
+    while i < b.len() {
+        if formula[i..].starts_with(from)
+            && (i == 0 || !ident(b[i - 1]))
+            && (i + from.len() == b.len() || !ident(b[i + from.len()])) {
+            o.push_str(to);
+            i += from.len();
+        } else {
+            o.push(b[i] as char);
+            i += 1;
+        }
+    }
+    o
+}
+
 /// Build a ToolSpec from a calculator/counter/timer screen's JSON. Returns None when the configuration is
 /// unusable (the caller then falls back to a custom screen). Formulas are compiled to safe Kotlin here.
 fn parse_tool(kind: &str, sc: &Value) -> (Option<ToolSpec>, Vec<String>) {
@@ -631,11 +657,14 @@ fn parse_tool(kind: &str, sc: &Value) -> (Option<ToolSpec>, Vec<String>) {
         "calculator" => {
             let mut inputs: Vec<ToolInput> = vec![];
             let mut seen = HashSet::new();
+            let mut renames: Vec<(String, String)> = vec![];
             for i in obj.get("inputs").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
                 let raw = s(&i, "name");
-                let mut name = lower_camel(&raw);
-                if name.is_empty() || !name.chars().next().map(|c| c.is_ascii_alphabetic() || c == '_').unwrap_or(false) { continue; }
-                if KOTLIN_RESERVED.contains(&name.as_str()) { name = format!("{name}Value"); }
+                let orig = lower_camel(&raw);
+                if orig.is_empty() || !orig.chars().next().map(|c| c.is_ascii_alphabetic() || c == '_').unwrap_or(false) { continue; }
+                let mut name = orig.clone();
+                if HARD_KEYWORDS.contains(&name.as_str()) { name = format!("{name}_"); }
+                if name != orig { renames.push((orig.clone(), name.clone())); }
                 if !seen.insert(name.clone()) { continue; }
                 let choices: Vec<ToolChoice> = i.get("choices").and_then(|x| x.as_array()).cloned().unwrap_or_default().iter().filter_map(|c| {
                     let label = s(c, "label");
@@ -650,7 +679,8 @@ fn parse_tool(kind: &str, sc: &Value) -> (Option<ToolSpec>, Vec<String>) {
             let names: Vec<String> = inputs.iter().map(|i| i.name.clone()).collect();
             let mut outputs: Vec<ToolOutput> = vec![];
             for o in obj.get("outputs").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-                let formula = { let f = s(&o, "expression"); if f.is_empty() { s(&o, "formula") } else { f } };
+                let mut formula = { let f = s(&o, "expression"); if f.is_empty() { s(&o, "formula") } else { f } };
+                for (orig, new) in &renames { formula = rename_var(&formula, orig, new); }
                 let label = { let l = s(&o, "label"); if l.is_empty() { "Result".to_string() } else { l } };
                 match crate::android::expr::compile(&formula, &names) {
                     Ok(kotlin) => outputs.push(ToolOutput { label, expression: kotlin, unit: s(&o, "unit"),

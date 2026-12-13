@@ -633,7 +633,7 @@ fn calculator(_spec: &AppSpec, s: &Screen) -> String {
             o.push_str(&format!("    var {}Sel by remember {{ mutableIntStateOf(0) }}\n", i.name));
             o.push_str(&format!("    val {0}Labels = listOf({1})\n    val {0}Values = listOf({2})\n", i.name,
                 i.choices.iter().map(|c| kt_string(&c.label)).collect::<Vec<_>>().join(", "),
-                i.choices.iter().map(|c| trim_num(c.value)).collect::<Vec<_>>().join(", ")));
+                i.choices.iter().map(|c| dbl(c.value)).collect::<Vec<_>>().join(", ")));
         }
     }
     // derived Double values (named exactly as the formula variables)
@@ -679,12 +679,12 @@ fn counter(_spec: &AppSpec, s: &Screen) -> String {
     let t = s.tool.as_ref().expect("counter needs a tool spec");
     let mut o = signature(s);
     for (idx, c) in t.counters.iter().enumerate() {
-        o.push_str(&format!("    var c{idx} by remember {{ mutableStateOf({}) }}\n", trim_num(c.start)));
+        o.push_str(&format!("    var c{idx} by remember {{ mutableDoubleStateOf({}) }}\n", dbl(c.start)));
     }
     o.push_str(&format!("    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->\n", kt_string(&s.title), back_expr(s)));
     o.push_str("        Column(\n            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.Spacing),\n            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),\n        ) {\n");
     for (idx, c) in t.counters.iter().enumerate() {
-        let step = trim_num(c.step);
+        let step = dbl(c.step);
         o.push_str("            AppCard {\n                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {\n");
         o.push_str(&format!("                    Text({}, style = MaterialTheme.typography.titleMedium)\n", kt_string(&c.name)));
         o.push_str(&format!("                    Text({}, style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.primary)\n", fmt(&format!("c{idx}"), 0)));
@@ -693,7 +693,7 @@ fn counter(_spec: &AppSpec, s: &Screen) -> String {
         o.push_str(&format!("                        FilledTonalButton(onClick = {{ c{idx} += {step} }}) {{ Text(\"+\") }}\n"));
         o.push_str("                    }\n                }\n            }\n");
     }
-    let resets: String = (0..t.counters.len()).map(|idx| format!("c{idx} = {}", trim_num(t.counters[idx].start))).collect::<Vec<_>>().join("; ");
+    let resets: String = (0..t.counters.len()).map(|idx| format!("c{idx} = {}", dbl(t.counters[idx].start))).collect::<Vec<_>>().join("; ");
     o.push_str(&format!("            AppButton(text = \"Reset\", icon = Icons.Filled.Refresh, onClick = {{ {resets} }}, modifier = Modifier.fillMaxWidth())\n"));
     o.push_str("        }\n    }\n}\n");
     o
@@ -736,6 +736,11 @@ fn timer(_spec: &AppSpec, s: &Screen) -> String {
 /// Format an f64 for Kotlin source: integers without a trailing .0 string, otherwise the plain number.
 fn trim_num(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n}") }
+}
+
+/// Format an f64 as a Kotlin Double literal (always has a decimal point), e.g. 0 -> "0.0".
+fn dbl(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}.0", n as i64) } else { format!("{n}") }
 }
 
 fn custom(spec: &AppSpec, s: &Screen) -> String {

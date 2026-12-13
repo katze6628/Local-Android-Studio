@@ -229,6 +229,22 @@ pub fn spec_with(id: &str, name: &str, package: &str, tech: Option<crate::androi
 
 #[cfg(test)]
 mod tests {
+    /// The tool templates must really become calculator/counter/timer screens, not silently fall back to custom.
+    #[test]
+    fn tool_templates_have_their_tool_screens() {
+        for (id, kind) in [("tipcalc", "calculator"), ("bmi", "calculator"), ("converter", "calculator"), ("pomodoro", "timer"), ("tally", "counter")] {
+            let spec = super::spec(id, "", "").unwrap();
+            let has = spec.screens.iter().any(|s| s.kind == kind && s.tool.is_some());
+            assert!(has, "template {id} has no {kind} screen (fell back to custom?)");
+        }
+        // calculator formulas really compiled to Kotlin
+        let tip = super::spec("tipcalc", "", "").unwrap();
+        let calc = tip.screens.iter().find(|s| s.kind == "calculator").unwrap();
+        let t = calc.tool.as_ref().unwrap();
+        assert_eq!(t.inputs.len(), 3);
+        assert!(t.outputs.iter().all(|o| o.expression.contains("bill")));
+    }
+
     #[test]
     fn all_templates_normalize_cleanly() {
         assert_eq!(super::list().len(), 20);
@@ -244,3 +260,4 @@ mod tests {
         }
     }
 }
+
