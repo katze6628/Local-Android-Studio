@@ -19,6 +19,9 @@ pub fn fill(t: &str, vars: &[(&str, &str)]) -> String {
     out
 }
 
+/// Escapes a value for an Android string resource (res/values/strings.xml). This is NOT plain XML escaping:
+/// Android requires apostrophes and quotes inside a string resource to be backslash-escaped (`\'`, `\"`),
+/// while `&`, `<` and `>` use XML entities. Do not "simplify" this to &apos;/&quot; — the build would break.
 pub fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "\\\"").replace('\'', "\\'")
 }
