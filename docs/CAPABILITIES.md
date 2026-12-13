@@ -36,6 +36,7 @@ deterministic implementation that needs no AI:
 | Calculator / converter | input fields → computed results via safe compiled formulas; dropdowns with numeric values | Tip Calculator, BMI Calculator, Length Converter |
 | Counter | tap-up/down counters with reset | Tally Counter |
 | Timer | countdown or stopwatch | Pomodoro Timer |
+| Randomizer | random item or number | Dice & Decision |
 
 The AI picks the shape that fits the request, so apps are no longer near-identical CRUD lists.
 

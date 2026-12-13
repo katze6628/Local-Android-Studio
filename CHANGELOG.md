@@ -10,9 +10,10 @@
     (e.g. unit/currency conversion).
   * **counter** — tap-up/down counters with a reset (scores, reps, tally).
   * **timer** — countdown or stopwatch with start/pause/reset.
+  * **randomizer** — pick a random item from a list or a number in a range (dice, coin flip, decision maker).
 * The AI now chooses the right app shape instead of forcing everything into a CRUD list; an app may have no entities
   at all. Tool screens are built directly and never sent to the model.
-* Five new templates: Tip Calculator, BMI Calculator, Length Converter, Pomodoro Timer, Tally Counter (20 total).
+* Six new templates: Tip Calculator, BMI Calculator, Length Converter, Pomodoro Timer, Tally Counter, Dice & Decision (21 total).
 * Code quality: all clippy lints fixed and enforced in CI; large Kotlin templates moved to `android/kt/*.kt`
   (scaffold.rs almost halved); robustness tests prove every baseline screen is valid for every template×config;
   clearer AI errors (model not pulled, wrong API key); a frontend event-buffer memory cap.
