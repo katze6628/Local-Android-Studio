@@ -12,10 +12,15 @@ function ensureListener() {
   if (started) return;
   started = true;
   onPipeline((e) => {
-    const b = buffers.get(e.job) ?? [];
+    let b = buffers.get(e.job);
+    if (!b) {
+      // New job: keep only the most recent jobs' event buffers so a long session doesn't grow without bound.
+      b = [];
+      buffers.set(e.job, b);
+      while (buffers.size > 16) buffers.delete(buffers.keys().next().value!);
+    }
     if (e.kind !== "token" || b.length < 50000) b.push(e);
     if (b.length > 60000) b.splice(0, 10000);
-    buffers.set(e.job, b);
     subscribers.forEach((s) => s(e));
   });
 }
