@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0 — 2026-12-13 — Beyond CRUD: calculators, counters and timers
+
+* The generator is no longer limited to list/form apps over "entities". New screen kinds, each fully implemented
+  deterministically (they work regardless of the AI model):
+  * **calculator / converter** — input fields and computed results. Formulas are compiled from a safe mini-language
+    (`+ - * / %`, parentheses, the input names, and round/floor/ceil/abs/sqrt/min/max/pow/clamp/log/ln/iff) into real
+    Kotlin; nothing from the plan is ever copied verbatim into code. Supports dropdown inputs with numeric values
+    (e.g. unit/currency conversion).
+  * **counter** — tap-up/down counters with a reset (scores, reps, tally).
+  * **timer** — countdown or stopwatch with start/pause/reset.
+* The AI now chooses the right app shape instead of forcing everything into a CRUD list; an app may have no entities
+  at all. Tool screens are built directly and never sent to the model.
+* Five new templates: Tip Calculator, BMI Calculator, Length Converter, Pomodoro Timer, Tally Counter (20 total).
+* Code quality: all clippy lints fixed and enforced in CI; large Kotlin templates moved to `android/kt/*.kt`
+  (scaffold.rs almost halved); robustness tests prove every baseline screen is valid for every template×config;
+  clearer AI errors (model not pulled, wrong API key); a frontend event-buffer memory cap.
+
 ## 0.3.0 — 2026-12-12 — More complex apps & App Configuration Studio
 
 * **Security & privacy** category in the App Configuration Studio, on by default: **encrypted storage**

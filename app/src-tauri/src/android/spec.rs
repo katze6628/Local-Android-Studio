@@ -54,6 +54,64 @@ pub struct Screen {
     pub icon: String,
     #[serde(default)]
     pub layout: String,
+    /// Extra configuration for non-CRUD screens (calculator, counter, timer). None for CRUD screens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<ToolSpec>,
+}
+
+/// Configuration for a "tool" screen: a calculator/converter, a counter, or a timer.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ToolSpec {
+    /// Input fields the user fills in (calculator/converter).
+    #[serde(default)]
+    pub inputs: Vec<ToolInput>,
+    /// Computed results shown below the inputs (calculator/converter).
+    #[serde(default)]
+    pub outputs: Vec<ToolOutput>,
+    /// Counter screen: the named counters (e.g. "Score", "Reps").
+    #[serde(default)]
+    pub counters: Vec<ToolCounter>,
+    /// Timer screen: the default countdown length in seconds (0 = stopwatch counting up).
+    #[serde(default)]
+    pub duration_seconds: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ToolInput {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub default: f64,
+    /// A fixed set of choices mapped to numeric values (a dropdown), e.g. unit conversion factors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<ToolChoice>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ToolChoice { pub label: String, pub value: f64 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ToolOutput {
+    pub label: String,
+    /// Kotlin Double expression, already compiled from the plan's formula (safe; see android::expr).
+    pub expression: String,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default = "two")]
+    pub decimals: u32,
+}
+
+fn two() -> u32 { 2 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ToolCounter {
+    pub name: String,
+    #[serde(default)]
+    pub step: f64,
+    #[serde(default)]
+    pub start: f64,
 }
 
 fn default_icon() -> String { "Star".into() }
@@ -111,7 +169,7 @@ pub struct AppSpec {
 
 fn compose() -> String { "compose".into() }
 
-pub const SCREEN_KINDS: &[&str] = &["dashboard", "list", "form", "detail", "stats", "settings", "login", "register", "custom", "designed"];
+pub const SCREEN_KINDS: &[&str] = &["dashboard", "list", "form", "detail", "stats", "settings", "login", "register", "calculator", "counter", "timer", "custom", "designed"];
 pub const FIELD_TYPES: &[&str] = &["String", "Int", "Long", "Double", "Boolean", "Date", "Choice", "Relation"];
 /// Permissions a generated app may request. Anything else is dropped and reported.
 pub const ALLOWED_PERMISSIONS: &[&str] = &[
@@ -320,6 +378,10 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
         }
         let mut icon = s(&sc, "icon");
         if !is_core_icon(&icon) { icon = default_icon_for(&kind).into(); }
+        let (tool, tool_notes) = parse_tool(&kind, &sc);
+        notes.extend(tool_notes);
+        // a tool screen whose config could not be built falls back to a free-form custom screen
+        let kind = if matches!(kind.as_str(), "calculator" | "counter" | "timer") && tool.is_none() { "custom".to_string() } else { kind };
         screens.push(Screen {
             id: id.clone(),
             title: if title.is_empty() { humanize(&id) } else { title },
@@ -329,6 +391,7 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
             in_bottom_nav: sc.get("in_bottom_nav").and_then(|x| x.as_bool()).unwrap_or(false),
             icon,
             layout: s(&sc, "layout"),
+            tool,
         });
         if screens.len() >= 16 { notes.push("More than 16 screens proposed; kept the first 16.".into()); break; }
     }
@@ -338,7 +401,7 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
             let id = format!("{}List", e.name);
             if seen_s.insert(id.clone()) {
                 screens.push(Screen { id, title: format!("{}s", humanize(&e.name)), description: format!("All {} entries", humanize(&e.name).to_lowercase()),
-                    kind: "list".into(), entity: Some(e.name.clone()), in_bottom_nav: true, icon: "List".into(), layout: String::new() });
+                    kind: "list".into(), entity: Some(e.name.clone()), in_bottom_nav: true, icon: "List".into(), layout: String::new(), tool: None });
                 notes.push(format!("Added a list screen for {}.", e.name));
             }
         }
@@ -346,23 +409,23 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
             let id = format!("{}Edit", e.name);
             if seen_s.insert(id.clone()) {
                 screens.push(Screen { id, title: format!("Edit {}", humanize(&e.name).to_lowercase()), description: String::new(),
-                    kind: "form".into(), entity: Some(e.name.clone()), in_bottom_nav: false, icon: "Edit".into(), layout: String::new() });
+                    kind: "form".into(), entity: Some(e.name.clone()), in_bottom_nav: false, icon: "Edit".into(), layout: String::new(), tool: None });
                 notes.push(format!("Added an add/edit screen for {}.", e.name));
             }
         }
     }
     if screens.is_empty() {
         screens.push(Screen { id: "Home".into(), title: name.clone(), description: prompt.chars().take(200).collect(), kind: "custom".into(),
-            entity: None, in_bottom_nav: false, icon: "Home".into(), layout: String::new() });
+            entity: None, in_bottom_nav: false, icon: "Home".into(), layout: String::new(), tool: None });
         notes.push("No screens were proposed; added a Home screen.".into());
     }
     // login needs register and vice versa
     if screens.iter().any(|s| s.kind == "login") && !screens.iter().any(|s| s.kind == "register") {
-        screens.push(Screen { id: "Register".into(), title: "Create account".into(), description: String::new(), kind: "register".into(),
+        screens.push(Screen { tool: None, id: "Register".into(), title: "Create account".into(), description: String::new(), kind: "register".into(),
             entity: None, in_bottom_nav: false, icon: "Person".into(), layout: String::new() });
     }
     if screens.iter().any(|s| s.kind == "register") && !screens.iter().any(|s| s.kind == "login") {
-        screens.push(Screen { id: "Login".into(), title: "Sign in".into(), description: String::new(), kind: "login".into(),
+        screens.push(Screen { tool: None, id: "Login".into(), title: "Sign in".into(), description: String::new(), kind: "login".into(),
             entity: None, in_bottom_nav: false, icon: "Lock".into(), layout: String::new() });
     }
     // bottom navigation: at most 5, never forms/detail/auth
@@ -431,7 +494,7 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
         let mut id = "Settings".to_string();
         while screens.iter().any(|s| s.id == id) { id.push('X'); }
         screens.push(Screen { id, title: "Settings".into(), description: "Privacy, erase all data and preferences".into(), kind: "settings".into(),
-            entity: None, in_bottom_nav: in_nav, icon: "Settings".into(), layout: String::new() });
+            entity: None, in_bottom_nav: in_nav, icon: "Settings".into(), layout: String::new(), tool: None });
         notes.push("Added a Settings screen for the privacy overview and the erase button.".into());
     }
 
@@ -557,6 +620,70 @@ fn guess_kind(t: &str) -> String {
 fn default_icon_for(kind: &str) -> &'static str {
     match kind { "dashboard" => "Home", "list" => "List", "form" => "Edit", "detail" => "Info", "stats" => "DateRange",
         "settings" => "Settings", "login" => "Lock", "register" => "Person", _ => "Star" }
+}
+
+/// Build a ToolSpec from a calculator/counter/timer screen's JSON. Returns None when the configuration is
+/// unusable (the caller then falls back to a custom screen). Formulas are compiled to safe Kotlin here.
+fn parse_tool(kind: &str, sc: &Value) -> (Option<ToolSpec>, Vec<String>) {
+    let mut notes = vec![];
+    let obj = sc.get("tool").filter(|v| v.is_object()).unwrap_or(sc);
+    match kind {
+        "calculator" => {
+            let mut inputs: Vec<ToolInput> = vec![];
+            let mut seen = HashSet::new();
+            for i in obj.get("inputs").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+                let raw = s(&i, "name");
+                let mut name = lower_camel(&raw);
+                if name.is_empty() || !name.chars().next().map(|c| c.is_ascii_alphabetic() || c == '_').unwrap_or(false) { continue; }
+                if KOTLIN_RESERVED.contains(&name.as_str()) { name = format!("{name}Value"); }
+                if !seen.insert(name.clone()) { continue; }
+                let choices: Vec<ToolChoice> = i.get("choices").and_then(|x| x.as_array()).cloned().unwrap_or_default().iter().filter_map(|c| {
+                    let label = s(c, "label");
+                    let value = c.get("value").and_then(|v| v.as_f64())?;
+                    if label.is_empty() { None } else { Some(ToolChoice { label, value }) }
+                }).collect();
+                let label = { let l = s(&i, "label"); if l.is_empty() { humanize(&name) } else { l } };
+                inputs.push(ToolInput { name, label, unit: s(&i, "unit"), default: i.get("default").and_then(|x| x.as_f64()).unwrap_or(0.0), choices });
+                if inputs.len() >= 12 { break; }
+            }
+            if inputs.is_empty() { notes.push("A calculator screen had no usable inputs; used a free-form screen.".into()); return (None, notes); }
+            let names: Vec<String> = inputs.iter().map(|i| i.name.clone()).collect();
+            let mut outputs: Vec<ToolOutput> = vec![];
+            for o in obj.get("outputs").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+                let formula = { let f = s(&o, "expression"); if f.is_empty() { s(&o, "formula") } else { f } };
+                let label = { let l = s(&o, "label"); if l.is_empty() { "Result".to_string() } else { l } };
+                match crate::android::expr::compile(&formula, &names) {
+                    Ok(kotlin) => outputs.push(ToolOutput { label, expression: kotlin, unit: s(&o, "unit"),
+                        decimals: o.get("decimals").and_then(|x| x.as_u64()).unwrap_or(2).min(8) as u32 }),
+                    Err(e) => notes.push(format!("Skipped the result \"{label}\": its formula could not be used ({e}).")),
+                }
+                if outputs.len() >= 8 { break; }
+            }
+            if outputs.is_empty() { notes.push("A calculator screen had no valid formula; used a free-form screen.".into()); return (None, notes); }
+            (Some(ToolSpec { inputs, outputs, ..Default::default() }), notes)
+        }
+        "counter" => {
+            let mut counters: Vec<ToolCounter> = vec![];
+            let arr = obj.get("counters").and_then(|x| x.as_array()).cloned();
+            if let Some(list) = arr {
+                for c in list {
+                    let name = { let n = s(&c, "name"); if n.is_empty() { continue } else { n } };
+                    let step = c.get("step").and_then(|x| x.as_f64()).filter(|s| *s != 0.0).unwrap_or(1.0);
+                    counters.push(ToolCounter { name, step, start: c.get("start").and_then(|x| x.as_f64()).unwrap_or(0.0) });
+                    if counters.len() >= 8 { break; }
+                }
+            }
+            if counters.is_empty() { counters.push(ToolCounter { name: "Count".into(), step: 1.0, start: 0.0 }); }
+            (Some(ToolSpec { counters, ..Default::default() }), notes)
+        }
+        "timer" => {
+            let d = obj.get("duration_seconds").and_then(|x| x.as_u64())
+                .or_else(|| obj.get("minutes").and_then(|x| x.as_u64()).map(|m| m * 60))
+                .unwrap_or(0).min(86_400) as u32;
+            (Some(ToolSpec { duration_seconds: d, ..Default::default() }), notes)
+        }
+        _ => (None, notes),
+    }
 }
 
 pub fn guess_glyph(t: &str) -> &'static str {

@@ -53,10 +53,22 @@ KIND is one of:
 - stats: statistics and charts
 - settings: theme, preferences, data management, account
 - login / register: local accounts (only when the user asks for accounts, registration or login)
-- custom: anything else (e.g. a timer, a calculator, a game board)
+- calculator: input fields and computed results (tip, BMI, loan, unit/currency conversion). Add a "tool" object:
+    "tool": {{"inputs": [{{"name": "camelCase", "label": "...", "unit": "optional", "default": 0,
+                         "choices": [{{"label": "miles", "value": 1609.344}}]  // optional: a dropdown of numeric values}}],
+             "outputs": [{{"label": "Result", "formula": "arithmetic using input names", "unit": "optional", "decimals": 2}}]}}
+    Formulas may use + - * / %, parentheses, the input names, and round/floor/ceil/abs/sqrt/min/max/pow/clamp/log/ln and iff(cond,a,b). No entity needed.
+- counter: tap-up/down counters (score, reps, tally). "tool": {{"counters": [{{"name": "Score", "step": 1, "start": 0}}]}}. No entity.
+- timer: a countdown or stopwatch. "tool": {{"duration_seconds": 1500}} (0 = stopwatch counting up). No entity.
+- custom: anything else that does not fit the kinds above (a game board, a drawing pad, a free layout)
 ICON is one of: {icons}
+CHOOSE THE RIGHT SHAPE. Not every app is a list of records. A tip/BMI/loan/conversion app is a `calculator`
+(no entities). A stopwatch/pomodoro is a `timer`. A tally/score app is a `counter`. Only use entities + list/form
+when the app is really about storing and browsing records (notes, tasks, expenses, contacts). Prefer the specific
+kind over `custom`, and `custom` over forcing an unrelated CRUD list.
 Rules:
 - Every entity needs a list screen and a form screen. Fields id and createdAt exist automatically: do not add them.
+- An app may have NO entities at all when it is a calculator, counter or timer.
 - 2 to 5 top-level screens get "in_bottom_nav": true. Forms, details, login and register never do.
 - Use Date for dates and times, Boolean for done/completed flags, Double for money and measurements.
 - Use Choice with 2-8 "options" for a fixed list such as category, priority or status.

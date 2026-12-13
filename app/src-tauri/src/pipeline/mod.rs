@@ -278,6 +278,14 @@ impl Engine {
                     reports.push(ScreenReport { id: s.id.clone(), title: s.title.clone(), source: "designed".into(), complete: true, notes: vec![] });
                     continue;
                 }
+                // Calculators, counters and timers are generated deterministically and correctly; the AI never
+                // touches them, so these app types always work regardless of the model.
+                if crate::android::generic::is_tool_kind(&s.kind) {
+                    safe_write(&inside(&dir, &rel)?, baseline.as_bytes())?;
+                    self.log("implementation", format!("[{}/{}] {}Screen ({}) — built directly", i + 1, spec.screens.len(), s.id, s.kind));
+                    reports.push(ScreenReport { id: s.id.clone(), title: s.title.clone(), source: "builtin".into(), complete: true, notes: vec![] });
+                    continue;
+                }
                 self.log("implementation", format!("[{}/{}] {}Screen ({})", i + 1, spec.screens.len(), s.id, s.kind));
                 if empty_answers >= 2 {
                     reports.push(ScreenReport { id: s.id.clone(), title: s.title.clone(), source: "baseline-fallback".into(),

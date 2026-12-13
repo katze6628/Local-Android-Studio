@@ -26,6 +26,19 @@ after each build (emulator + APK scan).
 | Pinned Gradle distribution checksum | always | every CI build verifies it |
 | Privacy & security score (A–F) | — | computed from the config and verified checks |
 
+## App types (v0.4)
+
+Besides data apps (lists, forms, detail, stats over entities), the generator now builds, each with a complete
+deterministic implementation that needs no AI:
+
+| Type | What it does | Example templates |
+|---|---|---|
+| Calculator / converter | input fields → computed results via safe compiled formulas; dropdowns with numeric values | Tip Calculator, BMI Calculator, Length Converter |
+| Counter | tap-up/down counters with reset | Tally Counter |
+| Timer | countdown or stopwatch | Pomodoro Timer |
+
+The AI picks the shape that fits the request, so apps are no longer near-identical CRUD lists.
+
 ## Status after v0.3 (steps 1–2 and the App Configuration Studio)
 
 | Capability | Status | How it is proven |

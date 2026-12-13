@@ -144,6 +144,9 @@ pub fn baseline_screen(spec: &AppSpec, s: &Screen) -> String {
         "settings" => settings(spec, s),
         "login" => login(spec, s),
         "register" => register(spec, s),
+        "calculator" => calculator(spec, s),
+        "counter" => counter(spec, s),
+        "timer" => timer(spec, s),
         _ => custom(spec, s),
     };
     format!("{}{}", file_header(spec), apply_mvvm(spec, s, body))
@@ -610,6 +613,130 @@ fn register(spec: &AppSpec, s: &Screen) -> String {
     o
 }
 
+
+/// A number-formatting helper call used by the tool screens (fixed decimals, US locale so the decimal mark is a dot).
+fn fmt(expr: &str, decimals: u32) -> String {
+    format!("String.format(java.util.Locale.US, \"%.{decimals}f\", {expr})")
+}
+
+/// A calculator / converter: input fields and computed results. Fully implemented; needs no AI.
+fn calculator(_spec: &AppSpec, s: &Screen) -> String {
+    let t = s.tool.as_ref().expect("calculator needs a tool spec");
+    let mut o = signature(s);
+    // state
+    for i in &t.inputs {
+        if i.choices.is_empty() {
+            let init = if i.default != 0.0 { trim_num(i.default) } else { String::new() };
+            o.push_str(&format!("    var {}Text by remember {{ mutableStateOf({}) }}\n", i.name, kt_string(&init)));
+        } else {
+            o.push_str(&format!("    var {}Sel by remember {{ mutableIntStateOf(0) }}\n", i.name));
+            o.push_str(&format!("    val {0}Labels = listOf({1})\n    val {0}Values = listOf({2})\n", i.name,
+                i.choices.iter().map(|c| kt_string(&c.label)).collect::<Vec<_>>().join(", "),
+                i.choices.iter().map(|c| trim_num(c.value)).collect::<Vec<_>>().join(", ")));
+        }
+    }
+    // derived Double values (named exactly as the formula variables)
+    for i in &t.inputs {
+        if i.choices.is_empty() {
+            o.push_str(&format!("    val {0} = {0}Text.toDoubleOrNull() ?: 0.0\n", i.name));
+        } else {
+            o.push_str(&format!("    val {0} = {0}Values.getOrElse({0}Sel) {{ 0.0 }}\n", i.name));
+        }
+    }
+    o.push_str(&format!("    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->\n", kt_string(&s.title), back_expr(s)));
+    o.push_str("        Column(\n            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.Spacing),\n            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),\n        ) {\n");
+    if !s.description.is_empty() {
+        o.push_str(&format!("            Text({}, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n", kt_string(&s.description)));
+    }
+    // inputs UI
+    o.push_str("            AppCard {\n                Column(verticalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall)) {\n");
+    for i in &t.inputs {
+        let label = if i.unit.is_empty() { i.label.clone() } else { format!("{} ({})", i.label, i.unit) };
+        if i.choices.is_empty() {
+            o.push_str(&format!("                    OutlinedTextField(value = {0}Text, onValueChange = {{ {0}Text = it.filter {{ c -> c.isDigit() || c == '.' || c == '-' }} }}, label = {{ Text({1}) }}, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())\n", i.name, kt_string(&label)));
+        } else {
+            o.push_str(&format!("                    ChoiceChips(label = {1}, options = {0}Labels, selected = {0}Labels.getOrElse({0}Sel) {{ \"\" }}, onSelect = {{ {0}Sel = {0}Labels.indexOf(it).coerceAtLeast(0) }})\n", i.name, kt_string(&label)));
+        }
+    }
+    o.push_str("                }\n            }\n");
+    // outputs
+    for (idx, out) in t.outputs.iter().enumerate() {
+        o.push_str(&format!("            val out{idx} = {}\n", out.expression));
+        let valexpr = format!("(if (out{idx}.isFinite()) {} else \"—\")", fmt(&format!("out{idx}"), out.decimals));
+        let unit = if out.unit.is_empty() { String::new() } else { format!(" + {}", kt_string(&format!(" {}", out.unit))) };
+        o.push_str("            AppCard {\n");
+        o.push_str(&format!("                Text({}, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)\n", kt_string(&out.label)));
+        o.push_str(&format!("                Text({valexpr}{unit}, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)\n"));
+        o.push_str("            }\n");
+    }
+    o.push_str("        }\n    }\n}\n");
+    o
+}
+
+/// One or more counters with +/- buttons and a reset. Fully implemented.
+fn counter(_spec: &AppSpec, s: &Screen) -> String {
+    let t = s.tool.as_ref().expect("counter needs a tool spec");
+    let mut o = signature(s);
+    for (idx, c) in t.counters.iter().enumerate() {
+        o.push_str(&format!("    var c{idx} by remember {{ mutableStateOf({}) }}\n", trim_num(c.start)));
+    }
+    o.push_str(&format!("    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->\n", kt_string(&s.title), back_expr(s)));
+    o.push_str("        Column(\n            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.Spacing),\n            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),\n        ) {\n");
+    for (idx, c) in t.counters.iter().enumerate() {
+        let step = trim_num(c.step);
+        o.push_str("            AppCard {\n                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {\n");
+        o.push_str(&format!("                    Text({}, style = MaterialTheme.typography.titleMedium)\n", kt_string(&c.name)));
+        o.push_str(&format!("                    Text({}, style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.primary)\n", fmt(&format!("c{idx}"), 0)));
+        o.push_str("                    Row(horizontalArrangement = Arrangement.spacedBy(AppTokens.Spacing)) {\n");
+        o.push_str(&format!("                        FilledTonalButton(onClick = {{ c{idx} -= {step} }}) {{ Text(\"−\") }}\n"));
+        o.push_str(&format!("                        FilledTonalButton(onClick = {{ c{idx} += {step} }}) {{ Text(\"+\") }}\n"));
+        o.push_str("                    }\n                }\n            }\n");
+    }
+    let resets: String = (0..t.counters.len()).map(|idx| format!("c{idx} = {}", trim_num(t.counters[idx].start))).collect::<Vec<_>>().join("; ");
+    o.push_str(&format!("            AppButton(text = \"Reset\", icon = Icons.Filled.Refresh, onClick = {{ {resets} }}, modifier = Modifier.fillMaxWidth())\n"));
+    o.push_str("        }\n    }\n}\n");
+    o
+}
+
+/// A countdown timer (or stopwatch when duration is 0). Fully implemented with a coroutine tick.
+fn timer(_spec: &AppSpec, s: &Screen) -> String {
+    let t = s.tool.as_ref().expect("timer needs a tool spec");
+    let dur = t.duration_seconds;
+    let countdown = dur > 0;
+    let mut o = signature(s);
+    o.push_str(&format!("    val total = {dur}\n"));
+    o.push_str(&format!("    var seconds by remember {{ mutableIntStateOf({}) }}\n", if countdown { "total" } else { "0" }));
+    o.push_str("    var running by remember { mutableStateOf(false) }\n");
+    o.push_str("    LaunchedEffect(running) {\n        while (running) {\n            kotlinx.coroutines.delay(1000)\n");
+    if countdown {
+        o.push_str("            if (seconds > 0) seconds-- else running = false\n");
+    } else {
+        o.push_str("            seconds++\n");
+    }
+    o.push_str("        }\n    }\n");
+    o.push_str(&format!("    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->\n", kt_string(&s.title), back_expr(s)));
+    o.push_str("        Column(\n            modifier = Modifier.fillMaxSize().padding(padding).padding(AppTokens.Spacing),\n            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),\n            horizontalAlignment = Alignment.CenterHorizontally,\n        ) {\n");
+    if !s.description.is_empty() {
+        o.push_str(&format!("            Text({}, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n", kt_string(&s.description)));
+    }
+    o.push_str("            Spacer(Modifier.height(AppTokens.Spacing))\n");
+    o.push_str("            val mm = seconds / 60\n            val ss = seconds % 60\n");
+    o.push_str("            Text(String.format(java.util.Locale.US, \"%02d:%02d\", mm, ss), style = MaterialTheme.typography.displayLarge, color = MaterialTheme.colorScheme.primary)\n");
+    o.push_str("            Spacer(Modifier.height(AppTokens.Spacing))\n");
+    o.push_str("            Row(horizontalArrangement = Arrangement.spacedBy(AppTokens.Spacing)) {\n");
+    o.push_str("                Button(onClick = { running = !running }) { Text(if (running) \"Pause\" else \"Start\") }\n");
+    let reset_val = if countdown { "total" } else { "0" };
+    o.push_str(&format!("                OutlinedButton(onClick = {{ running = false; seconds = {reset_val} }}) {{ Text(\"Reset\") }}\n"));
+    o.push_str("            }\n");
+    o.push_str("        }\n    }\n}\n");
+    o
+}
+
+/// Format an f64 for Kotlin source: integers without a trailing .0 string, otherwise the plain number.
+fn trim_num(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n}") }
+}
+
 fn custom(spec: &AppSpec, s: &Screen) -> String {
     let mut o = signature(s);
     let desc = if s.description.is_empty() { spec.description.clone() } else { s.description.clone() };
@@ -629,6 +756,9 @@ fn custom(spec: &AppSpec, s: &Screen) -> String {
 pub fn baseline_is_complete(kind: &str) -> bool {
     !matches!(kind, "custom")
 }
+
+/// Screen kinds that the deterministic generator fully implements (no AI needed).
+pub fn is_tool_kind(kind: &str) -> bool { matches!(kind, "calculator" | "counter" | "timer") }
 
 #[cfg(test)]
 mod robustness {

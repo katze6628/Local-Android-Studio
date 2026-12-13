@@ -126,6 +126,53 @@ const TEMPLATES: &[T] = &[
         "entities": [{"name": "Metric", "fields": [f("name", "String", true), f("value", "Double", true), f("unit", "String", false), f("date", "Date", false)]}],
         "screens": [{"id": "Dashboard", "kind": "dashboard", "in_bottom_nav": true}, {"id": "Metrics", "kind": "list", "entity": "Metric", "in_bottom_nav": true, "icon": "List"},
             {"id": "MetricEdit", "kind": "form", "entity": "Metric"}, {"id": "Analytics", "kind": "stats", "in_bottom_nav": true}]}) },
+    T { id: "tipcalc", name: "Tip Calculator", category: "Tools", description: "Split a bill and work out the tip per person. A calculator app, not a list.",
+        style: "minimalist", primary: "#0E9F6E", secondary: "#FBBF24", theme: "system", spec: || json!({
+        "features": ["Tip calculation", "Split between people"],
+        "screens": [{"id": "Tip", "kind": "calculator", "in_bottom_nav": true, "icon": "Star", "tool": {
+            "inputs": [
+                {"name": "bill", "label": "Bill amount", "unit": "", "default": 0},
+                {"name": "tipPercent", "label": "Tip", "unit": "%", "default": 15},
+                {"name": "people", "label": "People", "unit": "", "default": 1}],
+            "outputs": [
+                {"label": "Tip amount", "formula": "bill * tipPercent / 100", "decimals": 2},
+                {"label": "Total", "formula": "bill * (1 + tipPercent / 100)", "decimals": 2},
+                {"label": "Per person", "formula": "bill * (1 + tipPercent / 100) / max(people, 1)", "decimals": 2}]}},
+            {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
+    T { id: "bmi", name: "BMI Calculator", category: "Tools", description: "Work out body mass index from weight and height.",
+        style: "modern_saas", primary: "#2563EB", secondary: "#38BDF8", theme: "system", spec: || json!({
+        "features": ["BMI calculation"],
+        "screens": [{"id": "Bmi", "kind": "calculator", "in_bottom_nav": true, "icon": "Favorite", "tool": {
+            "inputs": [
+                {"name": "weight", "label": "Weight", "unit": "kg", "default": 70},
+                {"name": "height", "label": "Height", "unit": "cm", "default": 175}],
+            "outputs": [
+                {"label": "BMI", "formula": "weight / pow(height / 100, 2)", "decimals": 1}]}},
+            {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
+    T { id: "converter", name: "Length Converter", category: "Tools", description: "Convert a length between metres, kilometres, miles, feet and inches.",
+        style: "minimalist", primary: "#7C3AED", secondary: "#F472B6", theme: "system", spec: || json!({
+        "features": ["Unit conversion"],
+        "screens": [{"id": "Convert", "kind": "calculator", "in_bottom_nav": true, "icon": "Build", "tool": {
+            "inputs": [
+                {"name": "value", "label": "Value", "unit": "", "default": 1},
+                {"name": "from", "label": "From", "choices": [
+                    {"label": "metres", "value": 1}, {"label": "kilometres", "value": 1000}, {"label": "miles", "value": 1609.344}, {"label": "feet", "value": 0.3048}, {"label": "inches", "value": 0.0254}]},
+                {"name": "to", "label": "To", "choices": [
+                    {"label": "metres", "value": 1}, {"label": "kilometres", "value": 1000}, {"label": "miles", "value": 1609.344}, {"label": "feet", "value": 0.3048}, {"label": "inches", "value": 0.0254}]}],
+            "outputs": [
+                {"label": "Result", "formula": "value * from / to", "decimals": 4}]}},
+            {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
+    T { id: "pomodoro", name: "Pomodoro Timer", category: "Tools", description: "A 25-minute focus timer with start, pause and reset.",
+        style: "modern_saas", primary: "#EF4444", secondary: "#F59E0B", theme: "dark", spec: || json!({
+        "features": ["Focus timer"],
+        "screens": [{"id": "Focus", "kind": "timer", "in_bottom_nav": true, "icon": "DateRange", "tool": {"duration_seconds": 1500}},
+            {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
+    T { id: "tally", name: "Tally Counter", category: "Tools", description: "Simple counters you tap up and down — for scores, reps or stock.",
+        style: "minimalist", primary: "#0891B2", secondary: "#22D3EE", theme: "system", spec: || json!({
+        "features": ["Counters"],
+        "screens": [{"id": "Counters", "kind": "counter", "in_bottom_nav": true, "icon": "Add", "tool": {"counters": [
+            {"name": "Count", "step": 1, "start": 0}, {"name": "Second count", "step": 1, "start": 0}]}},
+            {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
     T { id: "securenotes", name: "Secure Notes", category: "Notes", description: "Private notes behind an app lock, encrypted on the device. Shows the security features.",
         style: "minimalist", primary: "#334155", secondary: "#0EA5E9", theme: "system", spec: || json!({
         "features": ["Private notes", "App lock", "Encrypted storage"],
@@ -184,7 +231,7 @@ pub fn spec_with(id: &str, name: &str, package: &str, tech: Option<crate::androi
 mod tests {
     #[test]
     fn all_templates_normalize_cleanly() {
-        assert_eq!(super::list().len(), 15);
+        assert_eq!(super::list().len(), 20);
         for t in super::list() {
             let s = super::spec(t.id, "", "").unwrap();
             assert!(!s.screens.is_empty(), "{}", t.id);

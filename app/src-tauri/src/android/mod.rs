@@ -3,6 +3,7 @@
 pub mod colors;
 pub mod design;
 pub mod designer;
+pub mod expr;
 pub mod generic;
 pub mod icons;
 pub mod kotlin_check;
