@@ -31,7 +31,6 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import {pkg}.data.*
-import {pkg}.data.model.*
 import {pkg}.navigation.*
 import {pkg}.ui.components.*
 import {pkg}.ui.theme.*
@@ -43,7 +42,9 @@ pub fn file_header(spec: &AppSpec) -> String {
     let mvvm = if spec.tech.architecture == "mvvm" {
         format!("import androidx.lifecycle.viewmodel.compose.viewModel\nimport {}.ui.viewmodel.*\n", spec.package)
     } else { String::new() };
-    format!("package {}.ui.screens\n\n{}{mvvm}\n", spec.package, standard_imports(&spec.package))
+    // Apps without entities have no data.model package; importing it would not resolve.
+    let model = if spec.entities.is_empty() { String::new() } else { format!("import {}.data.model.*\n", spec.package) };
+    format!("package {}.ui.screens\n\n{}{model}{mvvm}\n", spec.package, standard_imports(&spec.package))
 }
 
 /// MVVM: entity screens get their ViewModel and use it instead of the repository; list state moves into it.

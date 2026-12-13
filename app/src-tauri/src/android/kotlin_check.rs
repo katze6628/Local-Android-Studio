@@ -138,7 +138,9 @@ pub fn check_screen(spec: &AppSpec, screen: &Screen, raw: &str) -> CheckResult {
         if t.starts_with("package ") { continue; }
         if let Some(imp) = t.strip_prefix("import ") {
             let imp = imp.trim().trim_end_matches(';').to_string();
-            let allowed = ALLOWED_IMPORT_PREFIXES.iter().any(|p| imp.starts_with(p)) || imp.starts_with(&format!("{pkg}."));
+            // Apps without entities have no data.model package: never keep that import.
+            let dead_model = spec.entities.is_empty() && imp.starts_with(&format!("{pkg}.data.model"));
+            let allowed = !dead_model && (ALLOWED_IMPORT_PREFIXES.iter().any(|p| imp.starts_with(p)) || imp.starts_with(&format!("{pkg}.")));
             let wrong_icons = imp.starts_with("androidx.compose.material.icons.") && !imp.starts_with("androidx.compose.material.icons.filled.")
                 && imp != "androidx.compose.material.icons.Icons";
             if !allowed {
