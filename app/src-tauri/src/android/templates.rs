@@ -173,6 +173,12 @@ const TEMPLATES: &[T] = &[
         "screens": [{"id": "Counters", "kind": "counter", "in_bottom_nav": true, "icon": "Add", "tool": {"counters": [
             {"name": "Count", "step": 1, "start": 0}, {"name": "Second count", "step": 1, "start": 0}]}},
             {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
+    T { id: "dice", name: "Dice & Decision", category: "Tools", description: "Roll a die or let the app decide — a randomizer, not a list.",
+        style: "modern_saas", primary: "#9333EA", secondary: "#F59E0B", theme: "dark", spec: || json!({
+        "features": ["Random picks"],
+        "screens": [{"id": "Roll", "kind": "randomizer", "in_bottom_nav": true, "icon": "Star", "tool": {"min": 1, "max": 6}},
+            {"id": "Decide", "kind": "randomizer", "in_bottom_nav": true, "icon": "Favorite", "tool": {"items": ["Yes", "No", "Maybe", "Ask again later"]}},
+            {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
     T { id: "securenotes", name: "Secure Notes", category: "Notes", description: "Private notes behind an app lock, encrypted on the device. Shows the security features.",
         style: "minimalist", primary: "#334155", secondary: "#0EA5E9", theme: "system", spec: || json!({
         "features": ["Private notes", "App lock", "Encrypted storage"],
@@ -232,7 +238,7 @@ mod tests {
     /// The tool templates must really become calculator/counter/timer screens, not silently fall back to custom.
     #[test]
     fn tool_templates_have_their_tool_screens() {
-        for (id, kind) in [("tipcalc", "calculator"), ("bmi", "calculator"), ("converter", "calculator"), ("pomodoro", "timer"), ("tally", "counter")] {
+        for (id, kind) in [("tipcalc", "calculator"), ("bmi", "calculator"), ("converter", "calculator"), ("pomodoro", "timer"), ("tally", "counter"), ("dice", "randomizer")] {
             let spec = super::spec(id, "", "").unwrap();
             let has = spec.screens.iter().any(|s| s.kind == kind && s.tool.is_some());
             assert!(has, "template {id} has no {kind} screen (fell back to custom?)");
@@ -247,7 +253,7 @@ mod tests {
 
     #[test]
     fn all_templates_normalize_cleanly() {
-        assert_eq!(super::list().len(), 20);
+        assert_eq!(super::list().len(), 21);
         for t in super::list() {
             let s = super::spec(t.id, "", "").unwrap();
             assert!(!s.screens.is_empty(), "{}", t.id);

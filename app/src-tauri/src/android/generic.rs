@@ -148,6 +148,7 @@ pub fn baseline_screen(spec: &AppSpec, s: &Screen) -> String {
         "calculator" => calculator(spec, s),
         "counter" => counter(spec, s),
         "timer" => timer(spec, s),
+        "randomizer" => randomizer(spec, s),
         _ => custom(spec, s),
     };
     format!("{}{}", file_header(spec), apply_mvvm(spec, s, body))
@@ -743,6 +744,53 @@ fn dbl(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}.0", n as i64) } else { format!("{n}") }
 }
 
+/// A randomizer: pick a random item from a fixed list, or a random number in a range. Fully implemented.
+fn randomizer(_spec: &AppSpec, s: &Screen) -> String {
+    let t = s.tool.as_ref().expect("randomizer needs a tool spec");
+    let mut o = signature(s);
+    let has_items = !t.items.is_empty();
+    if has_items {
+        o.push_str(&format!("    val options = listOf({})
+", t.items.iter().map(|i| kt_string(i)).collect::<Vec<_>>().join(", ")));
+        o.push_str("    var result by remember { mutableStateOf(options[0]) }
+");
+    } else {
+        o.push_str(&format!("    val lo = {}
+    val hi = {}
+", t.min, t.max));
+        o.push_str("    var result by remember { mutableStateOf(lo.toString()) }
+");
+    }
+    o.push_str(&format!("    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->
+", kt_string(&s.title), back_expr(s)));
+    o.push_str("        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(AppTokens.Spacing),
+            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+");
+    if !s.description.is_empty() {
+        o.push_str(&format!("            Text({}, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+", kt_string(&s.description)));
+    }
+    o.push_str("            Spacer(Modifier.weight(1f))
+");
+    o.push_str("            Text(result, style = MaterialTheme.typography.displayLarge, color = MaterialTheme.colorScheme.primary)
+");
+    o.push_str("            Spacer(Modifier.weight(1f))
+");
+    if has_items {
+        o.push_str("            Button(onClick = { result = options.random() }, modifier = Modifier.fillMaxWidth()) { Text(\"Pick\") }\n");
+    } else {
+        o.push_str("            Button(onClick = { result = (lo..hi).random().toString() }, modifier = Modifier.fillMaxWidth()) { Text(\"Roll\") }\n");
+    }
+    o.push_str("        }
+    }
+}
+");
+    o
+}
+
 fn custom(spec: &AppSpec, s: &Screen) -> String {
     let mut o = signature(s);
     let desc = if s.description.is_empty() { spec.description.clone() } else { s.description.clone() };
@@ -764,7 +812,7 @@ pub fn baseline_is_complete(kind: &str) -> bool {
 }
 
 /// Screen kinds that the deterministic generator fully implements (no AI needed).
-pub fn is_tool_kind(kind: &str) -> bool { matches!(kind, "calculator" | "counter" | "timer") }
+pub fn is_tool_kind(kind: &str) -> bool { matches!(kind, "calculator" | "counter" | "timer" | "randomizer") }
 
 #[cfg(test)]
 mod robustness {

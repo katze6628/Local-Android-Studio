@@ -74,7 +74,17 @@ pub struct ToolSpec {
     /// Timer screen: the default countdown length in seconds (0 = stopwatch counting up).
     #[serde(default)]
     pub duration_seconds: u32,
+    /// Randomizer: a fixed list of options to pick from (e.g. "Heads", "Tails"). Empty = pick a number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+    /// Randomizer number range (used when items is empty).
+    #[serde(default)]
+    pub min: i64,
+    #[serde(default = "six")]
+    pub max: i64,
 }
+
+fn six() -> i64 { 6 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct ToolInput {
@@ -169,7 +179,7 @@ pub struct AppSpec {
 
 fn compose() -> String { "compose".into() }
 
-pub const SCREEN_KINDS: &[&str] = &["dashboard", "list", "form", "detail", "stats", "settings", "login", "register", "calculator", "counter", "timer", "custom", "designed"];
+pub const SCREEN_KINDS: &[&str] = &["dashboard", "list", "form", "detail", "stats", "settings", "login", "register", "calculator", "counter", "timer", "randomizer", "custom", "designed"];
 pub const FIELD_TYPES: &[&str] = &["String", "Int", "Long", "Double", "Boolean", "Date", "Choice", "Relation"];
 /// Permissions a generated app may request. Anything else is dropped and reported.
 pub const ALLOWED_PERMISSIONS: &[&str] = &[
@@ -387,7 +397,7 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
         let (tool, tool_notes) = parse_tool(&kind, &sc);
         notes.extend(tool_notes);
         // a tool screen whose config could not be built falls back to a free-form custom screen
-        let kind = if matches!(kind.as_str(), "calculator" | "counter" | "timer") && tool.is_none() { "custom".to_string() } else { kind };
+        let kind = if matches!(kind.as_str(), "calculator" | "counter" | "timer" | "randomizer") && tool.is_none() { "custom".to_string() } else { kind };
         screens.push(Screen {
             id: id.clone(),
             title: if title.is_empty() { humanize(&id) } else { title },
@@ -711,6 +721,13 @@ fn parse_tool(kind: &str, sc: &Value) -> (Option<ToolSpec>, Vec<String>) {
                 .or_else(|| obj.get("minutes").and_then(|x| x.as_u64()).map(|m| m * 60))
                 .unwrap_or(0).min(86_400) as u32;
             (Some(ToolSpec { duration_seconds: d, ..Default::default() }), notes)
+        }
+        "randomizer" => {
+            let items: Vec<String> = obj.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default()
+                .iter().filter_map(|i| i.as_str().map(|x| x.trim().to_string())).filter(|x| !x.is_empty() && x.len() <= 60).take(50).collect();
+            let min = obj.get("min").and_then(|x| x.as_i64()).unwrap_or(1);
+            let max = obj.get("max").and_then(|x| x.as_i64()).unwrap_or(6).max(min);
+            (Some(ToolSpec { items, min, max, ..Default::default() }), notes)
         }
         _ => (None, notes),
     }
