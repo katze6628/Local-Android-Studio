@@ -50,6 +50,12 @@ pub async fn chat(ai: &Ai, messages: &[Message], json_mode: bool, on_token: Opti
     if !resp.status().is_success() {
         let code = resp.status();
         let t = resp.text().await.unwrap_or_default();
+        if code == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(AppError::msg("The AI server rejected the API key (HTTP 401). Check the key in Settings > AI."));
+        }
+        if code == reqwest::StatusCode::NOT_FOUND || t.contains("does not exist") || t.contains("not found") {
+            return Err(AppError::msg(format!("The model \"{}\" is not available on this server. Check the model name in Settings > AI, or load it in your server (e.g. LM Studio).", ai.model)));
+        }
         return Err(AppError::msg(format!("AI server answered HTTP {code}: {t}")));
     }
     let start = std::time::Instant::now();

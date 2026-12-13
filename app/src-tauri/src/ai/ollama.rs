@@ -103,6 +103,10 @@ pub async fn chat(ai: &Ai, messages: &[Message], json_mode: bool, on_token: Opti
     if !resp.status().is_success() {
         let code = resp.status();
         let t = resp.text().await.unwrap_or_default();
+        // The most common case: the model has not been downloaded yet. Make that actionable.
+        if code == reqwest::StatusCode::NOT_FOUND || t.contains("not found") || t.contains("try pulling") {
+            return Err(AppError::msg(format!("The model \"{}\" is not installed in Ollama. Download it first with:  ollama pull {}", ai.model, ai.model)));
+        }
         return Err(AppError::msg(format!("Ollama answered HTTP {code}: {t}")));
     }
     let mut stream = resp.bytes_stream();
