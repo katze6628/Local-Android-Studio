@@ -15,9 +15,13 @@
 │               design.rs     10 design styles → design tokens                        │
 │               colors.rs     Material 3 light/dark schemes from brand colors         │
 │               scaffold.rs   deterministic Gradle/Compose project + API contract     │
+│               kt/           Kotlin/XML template files (Components, Navigation,       │
+│                             Crypto, Repository, AppLock, LockScreen, …)             │
 │               generic.rs    baseline screens per kind (list, form, dashboard, …)    │
 │               kotlin_check  static checks + deterministic repairs of AI code        │
-│               templates.rs  14 starter apps (specs)                                 │
+│               techconfig.rs App Configuration Studio: options, compatibility, score │
+│               sbom.rs       software bill of materials (all FOSS components)         │
+│               templates.rs  15 starter apps (specs), incl. Secure Notes             │
 │               designer.rs   visual-editor tree → Compose                            │
 │               icons.rs      material-icons-core names, launcher glyphs              │
 │               versions.rs   pinned toolchain/library versions                       │
@@ -33,7 +37,8 @@
 │               device.rs     adb devices/install/launch test, screenshots, emulator  │
 │               repair.rs     diagnosis, feature guard, repair log                    │
 │               project_check navigation graph, resources, manifest, crash patterns,  │
-│                             APK-vs-plan checks, quality level                       │
+│                             APK-vs-plan checks, config conformance, privacy, quality │
+│               security_score privacy & security grade from config + verified checks │
 │               benchmark.rs  model benchmark (planning, Compose, Kotlin, repair,     │
 │                             quality, speed, memory, optional real build)            │
 │ explain.rs    plain-language explanations of stages, errors and failures            │
