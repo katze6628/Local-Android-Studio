@@ -106,7 +106,7 @@ pub fn save_settings(state: State<AppState>, mut settings: Settings) -> AppResul
 #[tauri::command]
 pub async fn system_info(state: State<'_, AppState>) -> AppResult<environment::SystemInfo> {
     let s = state.settings();
-    Ok(tauri::async_runtime::spawn_blocking(move || environment::system_info(&s)).await.map_err(|e| AppError::msg(e.to_string()))?)
+    tauri::async_runtime::spawn_blocking(move || environment::system_info(&s)).await.map_err(|e| AppError::msg(e.to_string()))
 }
 
 #[tauri::command]

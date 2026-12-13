@@ -2,7 +2,7 @@
 //!
 //! * `ollama`   — Ollama's native API (http://127.0.0.1:11434). Models can be downloaded and removed here.
 //! * `lmstudio` — LM Studio's OpenAI-compatible server (http://127.0.0.1:1234/v1). LM Studio itself is
-//!                proprietary; we only talk to its HTTP API and ship none of its code.
+//!   proprietary; we only talk to its HTTP API and ship none of its code.
 //! * `openai`   — any OpenAI-compatible local server, e.g. llama.cpp's `llama-server` (MIT) or vLLM (Apache-2.0).
 pub mod ollama;
 pub mod openai;

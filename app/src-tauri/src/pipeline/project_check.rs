@@ -174,6 +174,7 @@ pub fn check_project(dir: &Path, spec: &AppSpec) -> ProjectReport {
 pub fn config_violations(dir: &Path, spec: &AppSpec) -> Vec<(String, String)> {
     let mut v = vec![];
     let t = &spec.tech;
+    let vm_re = Regex::new(r"class\s+\w+\s*(\([^)]*\))?\s*:\s*ViewModel\(").unwrap();
     for s in &spec.screens {
         let rel = screen_file(spec, &s.id);
         let code = crate::android::kotlin_check::strip_strings_and_comments(&read(dir, &rel));
@@ -189,7 +190,7 @@ pub fn config_violations(dir: &Path, spec: &AppSpec) -> Vec<(String, String)> {
                 }
             }
         }
-        if t.architecture != "mvvm" && Regex::new(r"class\s+\w+\s*(\([^)]*\))?\s*:\s*ViewModel\(").unwrap().is_match(&code) {
+        if t.architecture != "mvvm" && vm_re.is_match(&code) {
             v.push((rel.clone(), "defines a ViewModel although the architecture is 'simple'".into()));
         }
         for (pat, what) in [("NavigationBar(", "its own navigation bar"), ("ModalNavigationDrawer(", "its own drawer"), ("TabRow(", "its own tab row"), ("NavigationRail(", "its own navigation rail")] {
@@ -267,8 +268,8 @@ pub fn config_check(dir: &Path, spec: &AppSpec) -> Check {
         bad.push("backups are not switched off".into());
     }
     if !t.no_backup && manifest.contains("android:allowBackup=\"false\"") { bad.push("backups are off although allowed".into()); }
-    if t.no_network {
-        if manifest.contains("android.permission.INTERNET\" />") || !manifest.contains("android.permission.INTERNET\" tools:node=\"remove\"") { bad.push("the internet permission is not removed".into()); }
+    if t.no_network && (manifest.contains("android.permission.INTERNET\" />") || !manifest.contains("android.permission.INTERNET\" tools:node=\"remove\"")) {
+        bad.push("the internet permission is not removed".into());
     }
     if spec.tech.storage != "none" {
         let want = if t.encrypt_data { "encrypted = true" } else { "encrypted = false" };

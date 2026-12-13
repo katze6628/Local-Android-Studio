@@ -29,6 +29,9 @@ jobs:
       - name: Frontend typecheck + build
         working-directory: app
         run: npm ci && npm run build
+      - name: Rust lint (clippy, warnings are errors)
+        working-directory: app/src-tauri
+        run: cargo clippy --all-targets -- -D warnings
       - name: Rust tests (unit + end-to-end pipeline with mock AI)
         working-directory: app/src-tauri
         run: cargo test

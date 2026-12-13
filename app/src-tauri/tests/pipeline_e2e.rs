@@ -44,14 +44,16 @@ fn generation_fix_loop_validation_and_modification() {
         .env("MOCK_LOG", tmp.path().join("mock.jsonl")).spawn().expect("python3 is needed for this test"));
     std::thread::sleep(std::time::Duration::from_millis(600));
 
-    let mut s = Settings::default();
-    s.projects_dir = tmp.path().join("AndroidProjects");
-    s.builds_dir = tmp.path().join("AndroidProjects/Builds");
-    s.sdk_dir = tmp.path().join("no-sdk");
-    s.ollama_url = format!("http://127.0.0.1:{port}");
-    s.provider = "ollama".into();
-    s.model = "mock-coder:7b".into();
-    s.retry_limit = 3;
+    let s = Settings {
+        projects_dir: tmp.path().join("AndroidProjects"),
+        builds_dir: tmp.path().join("AndroidProjects/Builds"),
+        sdk_dir: tmp.path().join("no-sdk"),
+        ollama_url: format!("http://127.0.0.1:{port}"),
+        provider: "ollama".into(),
+        model: "mock-coder:7b".into(),
+        retry_limit: 3,
+        ..Default::default()
+    };
     std::fs::create_dir_all(&s.projects_dir).unwrap();
     let events: Arc<Mutex<Vec<Event>>> = Arc::new(Mutex::new(vec![]));
     let ev2 = events.clone();

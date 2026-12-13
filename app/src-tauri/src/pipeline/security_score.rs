@@ -73,7 +73,7 @@ pub fn score(spec: &AppSpec, checks: &[Check]) -> SecurityScore {
 
     let max: u32 = items.iter().map(|i| i.max_points).sum();
     let got: u32 = items.iter().map(|i| i.points).sum();
-    let pct = if max == 0 { 0 } else { got * 100 / max };
+    let pct = (got * 100).checked_div(max).unwrap_or(0);
     let grade = match pct { 90..=100 => "A", 75..=89 => "B", 60..=74 => "C", 40..=59 => "D", _ => "F" }.to_string();
     let on = items.iter().filter(|i| i.state == "on").count();
     let summary = format!("{on} of {} protections active.", items.len());

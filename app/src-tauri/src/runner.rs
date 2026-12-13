@@ -31,7 +31,7 @@ pub fn sdk_tool(sdk: &Path, rel_glob_dir: &str, name: &str) -> Option<PathBuf> {
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.join(name).is_file())
             .collect();
-        versions.sort_by(|a, b| version_key(b).cmp(&version_key(a)));
+        versions.sort_by_key(|b| std::cmp::Reverse(version_key(b)));
         return versions.first().map(|p| p.join(name));
     }
     let p = sdk.join(rel_glob_dir).join(name);
@@ -61,8 +61,11 @@ pub fn java_home(settings: &Settings) -> Option<PathBuf> {
     cands.into_iter().next()
 }
 
+/// A resolved command: argv, working directory and environment variables.
+type ResolvedCommand = (Vec<String>, PathBuf, Vec<(String, String)>);
+
 /// Builds the actual argv + cwd + env for a program.
-fn resolve(p: &Program, s: &Settings) -> AppResult<(Vec<String>, PathBuf, Vec<(String, String)>)> {
+fn resolve(p: &Program, s: &Settings) -> AppResult<ResolvedCommand> {
     let sdk = s.sdk_dir.clone();
     let mut env: Vec<(String, String)> = vec![
         ("ANDROID_HOME".into(), sdk.to_string_lossy().into()),

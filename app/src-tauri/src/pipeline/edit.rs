@@ -116,7 +116,7 @@ impl Engine {
                 if spec.screen(&id).is_none() { continue; }
                 let line = format!("Fix the compiler error at line {}: {}", e.line.unwrap_or(0), e.message);
                 match modify.iter_mut().find(|(m, _)| m == &id) {
-                    Some((_, ins)) => { if !ins.contains(&line) { ins.push_str("\n"); ins.push_str(&line); } }
+                    Some((_, ins)) => { if !ins.contains(&line) { ins.push('\n'); ins.push_str(&line); } }
                     None => modify.push((id, line)),
                 }
             }

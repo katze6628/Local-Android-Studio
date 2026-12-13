@@ -477,7 +477,7 @@ fn settings(spec: &AppSpec, s: &Screen) -> String {
     o.push_str(&format!("            SectionHeader(\"About\")\n            AppCard {{\n                Text({}, style = MaterialTheme.typography.titleMedium)\n                Text(\"Version 1.0 · Made with Local Android Studio\", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)\n            }}\n        }}\n    }}\n\n", kt_string(&spec.name)));
     o.push_str("    confirmClear?.let { which ->\n        ConfirmDialog(\n            title = if (which == \"__ALL__\") \"Erase all data?\" else \"Delete all data?\",\n            text = if (which == \"__ALL__\") \"Every item, every setting and the encryption key are deleted from this device. This cannot be undone.\" else \"All entries will be removed from this device.\",\n            confirmLabel = if (which == \"__ALL__\") \"Erase\" else \"Delete\",\n            onConfirm = {\n                when (which) {\n");
     if spec.tech.wipe_button {
-        o.push_str(&format!("                    \"__ALL__\" -> {{\n                        AppData.eraseAll()\n                        nav.replaceAll(Routes.Start)\n                    }}\n"));
+        o.push_str("                    \"__ALL__\" -> {\n                        AppData.eraseAll()\n                        nav.replaceAll(Routes.Start)\n                    }\n");
     }
     for e in &spec.entities {
         o.push_str(&format!("                    \"{}\" -> AppData.{}.clear()\n", e.name, repo_property(&e.name)));

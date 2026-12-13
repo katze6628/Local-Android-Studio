@@ -73,8 +73,11 @@ pub fn remove(project_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Environment variables for a build, plus the secret values to redact from logs.
+pub type BuildEnv = (Vec<(String, String)>, Vec<String>);
+
 /// Environment variables and secrets (for log redaction) for a build.
-pub fn env_for(project_id: &str, build_type: &str) -> AppResult<(Vec<(String, String)>, Vec<String>)> {
+pub fn env_for(project_id: &str, build_type: &str) -> AppResult<BuildEnv> {
     if build_type == "debug" { return Ok((vec![], vec![])); }
     let Some(c) = load(project_id) else { return Ok((vec![], vec![])) };
     if !PathBuf::from(&c.keystore).is_file() { return Ok((vec![], vec![])); }
