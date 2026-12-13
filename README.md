@@ -12,7 +12,7 @@ USER PROMPT → AI ANALYSIS → APP DESIGN → CODE GENERATION → ANDROID BUILD
 ```
 
 * Native apps: **Kotlin · Jetpack Compose · Material Design 3**, single-activity, Navigation Compose, data stored on the device.
-* Not just CRUD: besides list/form data apps, it builds **calculators and converters** (compiled formulas), **counters**, **timers** and **randomizers** (dice/decision).
+* Not just CRUD: besides list/form data apps, it builds **calculators and converters** (compiled formulas), **counters**, **timers**, **randomizers** (dice/decision) and **simple games** (tic-tac-toe, guess-the-number, rock-paper-scissors).
 * **Local AI only**: Ollama, LM Studio or any OpenAI-compatible local server (llama.cpp `llama-server`, vLLM, LocalAI). No cloud API is needed or contacted.
 * **Real builds**: the actual Gradle build (`./gradlew assembleDebug`) runs on your machine; compiler errors are analysed and fixed by the AI in targeted rounds.
 * **Made for people who can't program**: plain-English progress and explanations ("The navigation of this app contains a mistake. I'm trying to fix it automatically."); technical details only when you ask for them.
@@ -249,7 +249,7 @@ To-do, Weather, Music, Productivity, Habit tracking, Calendar, Recipes, Dashboar
 persistence, lists with search/filter, add/edit/delete forms, dashboards, statistics with charts, settings, local
 accounts where relevant). And non-CRUD apps that show the generator is not limited to lists — Tip Calculator, BMI
 Calculator, Length Converter (calculators with compiled formulas), Pomodoro Timer, Tally Counter, Dice & Decision
-(a randomizer). They build into
+(a randomizer), and simple games — Tic-Tac-Toe, Guess the Number and Rock Paper Scissors. They build into
 an APK **without any AI** and can then be changed in natural language. CI builds every template into a real,
 verified APK on each push and runs it on an emulator. All templates work offline.
 

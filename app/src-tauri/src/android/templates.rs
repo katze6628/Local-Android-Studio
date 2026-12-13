@@ -179,6 +179,21 @@ const TEMPLATES: &[T] = &[
         "screens": [{"id": "Roll", "kind": "randomizer", "in_bottom_nav": true, "icon": "Star", "tool": {"min": 1, "max": 6}},
             {"id": "Decide", "kind": "randomizer", "in_bottom_nav": true, "icon": "Favorite", "tool": {"items": ["Yes", "No", "Maybe", "Ask again later"]}},
             {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
+    T { id: "tictactoe", name: "Tic-Tac-Toe", category: "Games", description: "A two-player tic-tac-toe game on a 3×3 board, with win and draw detection.",
+        style: "gaming", primary: "#2563EB", secondary: "#F59E0B", theme: "dark", spec: || json!({
+        "features": ["Two-player game"],
+        "screens": [{"id": "Game", "kind": "tictactoe", "in_bottom_nav": true, "icon": "Star"},
+            {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
+    T { id: "guess", name: "Guess the Number", category: "Games", description: "The app picks a secret number from 1 to 100 and gives higher/lower hints until you find it.",
+        style: "gaming", primary: "#22D3EE", secondary: "#34D399", theme: "dark", spec: || json!({
+        "features": ["Number guessing game"],
+        "screens": [{"id": "Game", "kind": "guess", "in_bottom_nav": true, "icon": "Search", "tool": {"min": 1, "max": 100}},
+            {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
+    T { id: "rps", name: "Rock Paper Scissors", category: "Games", description: "Play rock–paper–scissors against the device and keep a running score.",
+        style: "gaming", primary: "#DB2777", secondary: "#F472B6", theme: "dark", spec: || json!({
+        "features": ["Game vs. device", "Score tracking"],
+        "screens": [{"id": "Play", "kind": "rps", "in_bottom_nav": true, "icon": "Favorite"},
+            {"id": "Settings", "kind": "settings", "in_bottom_nav": true}]}) },
     T { id: "securenotes", name: "Secure Notes", category: "Notes", description: "Private notes behind an app lock, encrypted on the device. Shows the security features.",
         style: "minimalist", primary: "#334155", secondary: "#0EA5E9", theme: "system", spec: || json!({
         "features": ["Private notes", "App lock", "Encrypted storage"],
@@ -238,7 +253,8 @@ mod tests {
     /// The tool templates must really become calculator/counter/timer screens, not silently fall back to custom.
     #[test]
     fn tool_templates_have_their_tool_screens() {
-        for (id, kind) in [("tipcalc", "calculator"), ("bmi", "calculator"), ("converter", "calculator"), ("pomodoro", "timer"), ("tally", "counter"), ("dice", "randomizer")] {
+        for (id, kind) in [("tipcalc", "calculator"), ("bmi", "calculator"), ("converter", "calculator"), ("pomodoro", "timer"), ("tally", "counter"), ("dice", "randomizer"),
+            ("tictactoe", "tictactoe"), ("guess", "guess"), ("rps", "rps")] {
             let spec = super::spec(id, "", "").unwrap();
             let has = spec.screens.iter().any(|s| s.kind == kind && s.tool.is_some());
             assert!(has, "template {id} has no {kind} screen (fell back to custom?)");
@@ -253,7 +269,7 @@ mod tests {
 
     #[test]
     fn all_templates_normalize_cleanly() {
-        assert_eq!(super::list().len(), 21);
+        assert_eq!(super::list().len(), 24);
         for t in super::list() {
             let s = super::spec(t.id, "", "").unwrap();
             assert!(!s.screens.is_empty(), "{}", t.id);

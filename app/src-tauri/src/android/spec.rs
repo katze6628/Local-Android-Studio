@@ -179,7 +179,7 @@ pub struct AppSpec {
 
 fn compose() -> String { "compose".into() }
 
-pub const SCREEN_KINDS: &[&str] = &["dashboard", "list", "form", "detail", "stats", "settings", "login", "register", "calculator", "counter", "timer", "randomizer", "custom", "designed"];
+pub const SCREEN_KINDS: &[&str] = &["dashboard", "list", "form", "detail", "stats", "settings", "login", "register", "calculator", "counter", "timer", "randomizer", "tictactoe", "guess", "rps", "custom", "designed"];
 pub const FIELD_TYPES: &[&str] = &["String", "Int", "Long", "Double", "Boolean", "Date", "Choice", "Relation"];
 /// Permissions a generated app may request. Anything else is dropped and reported.
 pub const ALLOWED_PERMISSIONS: &[&str] = &[
@@ -397,7 +397,7 @@ pub fn normalize(raw: &Value, cfg: &UserConfig, prompt: &str) -> (AppSpec, Vec<S
         let (tool, tool_notes) = parse_tool(&kind, &sc);
         notes.extend(tool_notes);
         // a tool screen whose config could not be built falls back to a free-form custom screen
-        let kind = if matches!(kind.as_str(), "calculator" | "counter" | "timer" | "randomizer") && tool.is_none() { "custom".to_string() } else { kind };
+        let kind = if crate::android::generic::is_tool_kind(kind.as_str()) && tool.is_none() { "custom".to_string() } else { kind };
         screens.push(Screen {
             id: id.clone(),
             title: if title.is_empty() { humanize(&id) } else { title },
@@ -728,6 +728,14 @@ fn parse_tool(kind: &str, sc: &Value) -> (Option<ToolSpec>, Vec<String>) {
             let min = obj.get("min").and_then(|x| x.as_i64()).unwrap_or(1);
             let max = obj.get("max").and_then(|x| x.as_i64()).unwrap_or(6).max(min);
             (Some(ToolSpec { items, min, max, ..Default::default() }), notes)
+        }
+        // Simple games. Tic-tac-toe and rock-paper-scissors need no configuration; "guess the number"
+        // reuses the min/max range (defaulting to 1..100).
+        "tictactoe" | "rps" => (Some(ToolSpec::default()), notes),
+        "guess" => {
+            let min = obj.get("min").and_then(|x| x.as_i64()).unwrap_or(1);
+            let max = obj.get("max").and_then(|x| x.as_i64()).unwrap_or(100).max(min + 1);
+            (Some(ToolSpec { min, max, ..Default::default() }), notes)
         }
         _ => (None, notes),
     }

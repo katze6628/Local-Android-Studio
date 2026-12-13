@@ -149,6 +149,9 @@ pub fn baseline_screen(spec: &AppSpec, s: &Screen) -> String {
         "counter" => counter(spec, s),
         "timer" => timer(spec, s),
         "randomizer" => randomizer(spec, s),
+        "tictactoe" => tictactoe(spec, s),
+        "guess" => guess(spec, s),
+        "rps" => rps(spec, s),
         _ => custom(spec, s),
     };
     format!("{}{}", file_header(spec), apply_mvvm(spec, s, body))
@@ -791,6 +794,191 @@ fn randomizer(_spec: &AppSpec, s: &Screen) -> String {
     o
 }
 
+/// Tic-tac-toe: a two-player hot-seat game on a 3×3 board with win/draw detection. Fully implemented.
+fn tictactoe(_spec: &AppSpec, s: &Screen) -> String {
+    let mut o = signature(s);
+    o.push_str(
+r#"    var board by remember { mutableStateOf(List(9) { "" }) }
+    var xTurn by remember { mutableStateOf(true) }
+    val lines = listOf(
+        listOf(0, 1, 2), listOf(3, 4, 5), listOf(6, 7, 8),
+        listOf(0, 3, 6), listOf(1, 4, 7), listOf(2, 5, 8),
+        listOf(0, 4, 8), listOf(2, 4, 6),
+    )
+    val winner = lines.firstNotNullOfOrNull { line ->
+        val a = board[line[0]]
+        if (a.isNotEmpty() && a == board[line[1]] && a == board[line[2]]) a else null
+    }
+    val full = board.none { it.isEmpty() }
+    val status = when {
+        winner != null -> winner + " wins!"
+        full -> "It's a draw"
+        else -> (if (xTurn) "X" else "O") + " to move"
+    }
+"#);
+    o.push_str(&format!("    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->\n", kt_string(&s.title), back_expr(s)));
+    o.push_str(
+r#"        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(AppTokens.Spacing),
+            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(status, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+            for (row in 0 until 3) {
+                Row(horizontalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall)) {
+                    for (col in 0 until 3) {
+                        val i = row * 3 + col
+                        FilledTonalButton(
+                            onClick = {
+                                if (board[i].isEmpty() && winner == null) {
+                                    board = board.toMutableList().also { it[i] = if (xTurn) "X" else "O" }
+                                    xTurn = !xTurn
+                                }
+                            },
+                            modifier = Modifier.size(88.dp),
+                        ) {
+                            Text(board[i], style = MaterialTheme.typography.headlineMedium)
+                        }
+                    }
+                }
+            }
+            AppButton(
+                text = "New game",
+                icon = Icons.Filled.Refresh,
+                onClick = { board = List(9) { "" }; xTurn = true },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+"#);
+    o
+}
+
+/// Guess the number: the app picks a secret number in a range and gives higher/lower hints. Fully implemented.
+fn guess(_spec: &AppSpec, s: &Screen) -> String {
+    let t = s.tool.as_ref().expect("guess needs a tool spec");
+    let mut o = signature(s);
+    o.push_str(&format!("    val lo = {}\n    val hi = {}\n", t.min, t.max));
+    o.push_str(
+r#"    var target by remember { mutableIntStateOf((lo..hi).random()) }
+    var entry by remember { mutableStateOf("") }
+    var tries by remember { mutableIntStateOf(0) }
+    var done by remember { mutableStateOf(false) }
+    var hint by remember { mutableStateOf("I picked a number between " + lo + " and " + hi + ".") }
+"#);
+    o.push_str(&format!("    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->\n", kt_string(&s.title), back_expr(s)));
+    o.push_str(
+r#"        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.Spacing),
+            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(hint, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+            Text("Tries: " + tries, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(
+                value = entry,
+                onValueChange = { entry = it.filter { c -> c.isDigit() } },
+                label = { Text("Your guess") },
+                singleLine = true,
+                enabled = !done,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            AppButton(
+                text = "Check",
+                icon = Icons.Filled.Done,
+                enabled = !done,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val g = entry.toIntOrNull()
+                    if (g != null) {
+                        tries++
+                        hint = when {
+                            g < target -> "Too low — try higher."
+                            g > target -> "Too high — try lower."
+                            else -> { done = true; "Correct! You got it in " + tries + " tries." }
+                        }
+                        entry = ""
+                    }
+                },
+            )
+            AppButton(
+                text = "New game",
+                icon = Icons.Filled.Refresh,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    target = (lo..hi).random()
+                    tries = 0
+                    entry = ""
+                    done = false
+                    hint = "I picked a number between " + lo + " and " + hi + "."
+                },
+            )
+        }
+    }
+}
+"#);
+    o
+}
+
+/// Rock–paper–scissors against the device, with a running score. Fully implemented.
+fn rps(_spec: &AppSpec, s: &Screen) -> String {
+    let mut o = signature(s);
+    o.push_str(
+r#"    val moves = listOf("Rock", "Paper", "Scissors")
+    var you by remember { mutableStateOf("") }
+    var cpu by remember { mutableStateOf("") }
+    var outcome by remember { mutableStateOf("Make your move") }
+    var wins by remember { mutableIntStateOf(0) }
+    var losses by remember { mutableIntStateOf(0) }
+    var draws by remember { mutableIntStateOf(0) }
+"#);
+    o.push_str(&format!("    AppScreen(title = {}, nav = nav, showBack = {}) {{ padding ->\n", kt_string(&s.title), back_expr(s)));
+    o.push_str(
+r#"        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(AppTokens.Spacing),
+            verticalArrangement = Arrangement.spacedBy(AppTokens.Spacing),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(outcome, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+            if (you.isNotEmpty()) {
+                Text("You: " + you + "   ·   Device: " + cpu, style = MaterialTheme.typography.bodyLarge)
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppTokens.SpacingSmall)) {
+                StatCard(label = "Won", value = wins.toString(), modifier = Modifier.weight(1f))
+                StatCard(label = "Lost", value = losses.toString(), modifier = Modifier.weight(1f))
+                StatCard(label = "Draw", value = draws.toString(), modifier = Modifier.weight(1f))
+            }
+            moves.forEach { move ->
+                AppButton(
+                    text = move,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        val c = moves.random()
+                        you = move
+                        cpu = c
+                        outcome = when {
+                            move == c -> { draws++; "It's a draw" }
+                            (move == "Rock" && c == "Scissors") || (move == "Paper" && c == "Rock") || (move == "Scissors" && c == "Paper") -> { wins++; "You win!" }
+                            else -> { losses++; "You lose" }
+                        }
+                    },
+                )
+            }
+            AppButton(
+                text = "Reset score",
+                icon = Icons.Filled.Refresh,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { wins = 0; losses = 0; draws = 0; you = ""; cpu = ""; outcome = "Make your move" },
+            )
+        }
+    }
+}
+"#);
+    o
+}
+
 fn custom(spec: &AppSpec, s: &Screen) -> String {
     let mut o = signature(s);
     let desc = if s.description.is_empty() { spec.description.clone() } else { s.description.clone() };
@@ -812,7 +1000,7 @@ pub fn baseline_is_complete(kind: &str) -> bool {
 }
 
 /// Screen kinds that the deterministic generator fully implements (no AI needed).
-pub fn is_tool_kind(kind: &str) -> bool { matches!(kind, "calculator" | "counter" | "timer" | "randomizer") }
+pub fn is_tool_kind(kind: &str) -> bool { matches!(kind, "calculator" | "counter" | "timer" | "randomizer" | "tictactoe" | "guess" | "rps") }
 
 #[cfg(test)]
 mod robustness {

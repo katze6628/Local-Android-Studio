@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0 — 2026-12-13 — Simple games
+
+* New app category: **simple games**, each fully implemented deterministically (they work regardless of the AI model):
+  * **tictactoe** — a two-player tic-tac-toe game on a 3×3 board, with win/draw detection and a new-game reset.
+  * **guess** — a "guess the number" game; the app picks a secret number in a range and gives higher/lower hints,
+    counting your tries. Safe numeric parsing (never crashes on odd input).
+  * **rps** — rock–paper–scissors against the device, with a running win/loss/draw score.
+* The "can't make games" notice now fires only for games with moving graphics, physics or levels; it tells the user
+  which simple games *can* be built, and these three no longer trigger the warning.
+* Three new templates: Tic-Tac-Toe, Guess the Number, Rock Paper Scissors (24 total), in a new "Games" category.
+* All three are verified on a real Android emulator in CI (install, launch, 500 random monkey events, no crash/ANR).
+
 ## 0.4.0 — 2026-12-13 — Beyond CRUD: calculators, counters and timers
 
 * The generator is no longer limited to list/form apps over "entities". New screen kinds, each fully implemented

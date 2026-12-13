@@ -37,6 +37,7 @@ deterministic implementation that needs no AI:
 | Counter | tap-up/down counters with reset | Tally Counter |
 | Timer | countdown or stopwatch | Pomodoro Timer |
 | Randomizer | random item or number | Dice & Decision |
+| Game | simple turn-based games (tic-tac-toe, guess the number, rock-paper-scissors) | Tic-Tac-Toe, Guess the Number, Rock Paper Scissors |
 
 The AI picks the shape that fits the request, so apps are no longer near-identical CRUD lists.
 

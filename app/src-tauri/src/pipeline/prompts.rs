@@ -61,10 +61,13 @@ KIND is one of:
 - counter: tap-up/down counters (score, reps, tally). "tool": {{"counters": [{{"name": "Score", "step": 1, "start": 0}}]}}. No entity.
 - timer: a countdown or stopwatch. "tool": {{"duration_seconds": 1500}} (0 = stopwatch counting up). No entity.
 - randomizer: pick a random item or number (dice, coin flip, decision maker, lucky number). "tool": {{"items": ["Heads", "Tails"]}} to pick from a list, or {{"min": 1, "max": 6}} for a number. No entity.
-- custom: anything else that does not fit the kinds above (a game board, a drawing pad, a free layout)
+- tictactoe: a two-player tic-tac-toe game on a 3x3 board, with win/draw detection. No "tool", no entity.
+- guess: a "guess the number" game; the app picks a secret number and gives higher/lower hints. "tool": {{"min": 1, "max": 100}}. No entity.
+- rps: rock-paper-scissors against the device, with a running score. No "tool", no entity.
+- custom: anything else that does not fit the kinds above (a drawing pad, a free layout)
 ICON is one of: {icons}
 CHOOSE THE RIGHT SHAPE. Not every app is a list of records. A tip/BMI/loan/conversion app is a `calculator`
-(no entities). A stopwatch/pomodoro is a `timer`. A tally/score app is a `counter`. A dice/coin/decision app is a `randomizer`. Only use entities + list/form
+(no entities). A stopwatch/pomodoro is a `timer`. A tally/score app is a `counter`. A dice/coin/decision app is a `randomizer`. A simple game may be `tictactoe`, `guess` or `rps`. Only use entities + list/form
 when the app is really about storing and browsing records (notes, tasks, expenses, contacts). Prefer the specific
 kind over `custom`, and `custom` over forcing an unrelated CRUD list.
 Rules:

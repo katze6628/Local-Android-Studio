@@ -181,7 +181,7 @@ impl Engine {
         let ai = self.ai_for("analysis")?;
         self.stage("analysis", "running", "Understanding the request");
         if looks_like_game(prompt) {
-            self.explain("analysis", "warning", "Games (moving graphics, physics, levels you play) can't be made yet. I build apps made of lists, forms, overviews and statistics — so you'll get that kind of app based on your description.");
+            self.explain("analysis", "warning", "Games with moving graphics, physics or levels can't be made yet. I can build simple games (tic-tac-toe, guess-the-number, rock-paper-scissors) and apps made of lists, forms, overviews and statistics — so you'll get the closest fit to your description.");
         }
         let analysis = self.ask_json(&ai, "analysis", vec![Message::system(prompts::ANALYSIS_SYSTEM), Message::user(prompt)]).await?;
         let questions: Vec<String> = analysis["questions"].as_array().map(|a| a.iter().filter_map(|q| q.as_str().map(String::from)).filter(|q| !q.trim().is_empty()).take(2).collect()).unwrap_or_default();
@@ -719,8 +719,20 @@ fn feature_report(spec: &AppSpec, screens: &[ScreenReport]) -> Vec<Value> {
     }))).collect()
 }
 
-/// True when the description asks for a game, which the generator can not make (it builds data apps).
+/// True when the description asks for a simple turn-based game the generator now builds directly
+/// (tic-tac-toe, guess-the-number, rock-paper-scissors).
+pub fn looks_like_simple_game(prompt: &str) -> bool {
+    let p = format!(" {} ", prompt.to_lowercase());
+    ["tic-tac-toe", "tic tac toe", "tictactoe", "noughts and crosses", "boter kaas",
+     "guess the number", "number guess", "guessing game", "getal raden", "raad het getal",
+     "rock paper scissors", "rock-paper-scissors", " rps ", "steen papier schaar"]
+        .iter().any(|w| p.contains(w))
+}
+
+/// True when the description asks for a game with moving graphics, physics or levels, which the
+/// generator can not make (it builds data apps and a few simple turn-based games).
 pub fn looks_like_game(prompt: &str) -> bool {
+    if looks_like_simple_game(prompt) { return false; }
     let p = format!(" {} ", prompt.to_lowercase());
     ["game", "spel ", "spelletje", "platformer", "arcade", "shooter", "racing", "multiplayer", "physics", "sprite"]
         .iter().any(|w| p.contains(w)) && !p.contains("score tracker") && !p.contains("scoreboard")
@@ -734,5 +746,10 @@ mod game_tests {
         assert!(super::looks_like_game("Maak een spel waarin je een bal rolt"));
         assert!(!super::looks_like_game("A to-do app with priorities"));
         assert!(!super::looks_like_game("Een klok app met wekker"));
+        // simple games we now support must not trigger the "can't make games" warning
+        assert!(!super::looks_like_game("a tic-tac-toe game"));
+        assert!(!super::looks_like_game("rock paper scissors game vs the phone"));
+        assert!(!super::looks_like_game("a number guessing game"));
+        assert!(super::looks_like_simple_game("boter kaas en eieren"));
     }
 }
