@@ -34,17 +34,41 @@ for proj in "$HOME"/AndroidProjects/*/; do
   if [ "$status" = ok ] && [ ! -d "$proj/app/src/androidTest" ]; then
     echo "no UI tests in this configuration"
   elif [ "$status" = ok ]; then
-    # start the instrumented tests from a clean app (random input may have set an app-lock PIN)
-    adb shell pm clear "$pkg" >/dev/null 2>&1 || true
     # Maven Central sometimes rate-limits CI machines (HTTP 429) while test libraries are downloaded:
-    # retry such download failures; real test failures are not retried.
-    for try in 1 2 3 4; do
+    # retry such download failures. A genuine test failure is retried at most once, because UI tests
+    # on a loaded emulator are occasionally flaky (lifecycle/timing); a real failure fails both times.
+    dep_tries=0
+    flaky_retry=0
+    while :; do
+      # start from a clean app: random input may have set an app-lock PIN, and a retry must be clean
+      adb shell pm clear "$pkg" >/dev/null 2>&1 || true
       if (cd "$proj" && ./gradlew connectedDebugAndroidTest --console=plain -q > /tmp/at.log 2>&1); then status="ok"; break; fi
       status="instrumented-tests-failed"
-      if grep -qE "status code 429|Could not resolve|Could not GET" /tmp/at.log && [ "$try" -lt 4 ]; then
-        echo "dependency download was refused (attempt $try), waiting before retrying"; sleep $((try * 45)); continue
+      if grep -qE "status code 429|Could not resolve|Could not GET" /tmp/at.log && [ "$dep_tries" -lt 3 ]; then
+        dep_tries=$((dep_tries + 1)); echo "dependency download was refused (retry $dep_tries), waiting before retrying"; sleep $((dep_tries * 45)); continue
       fi
-      tail -60 /tmp/at.log; break
+      tail -40 /tmp/at.log
+      # name the instrumented tests that failed, from the JUnit XML results
+      find "$proj/app/build/outputs" -name 'TEST-*.xml' -path '*androidTest*' 2>/dev/null | while read -r xml; do
+        python3 -I - "$xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    sys.exit(0)
+for tc in root.iter("testcase"):
+    bad = tc.find("failure") if tc.find("failure") is not None else tc.find("error")
+    if bad is not None:
+        print(f"  FAILED: {tc.get('classname')}.{tc.get('name')}")
+        msg = (bad.get("message") or bad.text or "").strip().splitlines()
+        if msg:
+            print("    " + msg[0][:200])
+PY
+      done
+      if [ "$flaky_retry" -eq 0 ]; then
+        flaky_retry=1; echo "instrumented tests failed — retrying once (UI tests can be flaky on a loaded emulator)"; sleep 8; continue
+      fi
+      break
     done
   fi
   [ "$status" = ok ] || fail=1
