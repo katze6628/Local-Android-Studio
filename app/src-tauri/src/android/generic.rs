@@ -26,6 +26,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.*
@@ -835,7 +836,7 @@ r#"        Column(
                                     xTurn = !xTurn
                                 }
                             },
-                            modifier = Modifier.size(88.dp),
+                            modifier = Modifier.testTag("cell" + i).size(88.dp),
                         ) {
                             Text(board[i], style = MaterialTheme.typography.headlineMedium)
                         }
@@ -883,7 +884,7 @@ r#"        Column(
                 singleLine = true,
                 enabled = !done,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.testTag("guess_entry").fillMaxWidth(),
             )
             AppButton(
                 text = "Check",
