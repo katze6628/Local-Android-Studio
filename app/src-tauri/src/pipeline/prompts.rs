@@ -37,7 +37,7 @@ Answer with ONE JSON object and nothing else:
   "primary_color": "#RRGGBB",
   "secondary_color": "#RRGGBB",
   "background_color": "#RRGGBB only when the user asks for a specific background color, otherwise omit",
-  "icon_glyph": "one of: check, star, home, heart, chart, music, chat, bolt, note, cart, sun, calendar",
+  "icon_glyph": "one of: check, star, home, heart, chart, music, chat, bolt, note, cart, sun, calendar, grid, dice",
   "features": [{{"name": "...", "description": "...", "screens": ["ScreenId", ...]}}],
   "entities": [{{"name": "PascalCaseSingular", "fields": [{{"name": "camelCase", "type": "String|Int|Long|Double|Boolean|Date|Choice|Relation", "required": true, "options": ["only for Choice"], "target": "EntityName, only for Relation"}}]}}],
   "screens": [{{"id": "PascalCase", "title": "Shown title", "kind": "KIND", "entity": "EntityName or null", "in_bottom_nav": true, "icon": "ICON", "description": "what the user sees and can do", "layout": "concrete layout: sections, cards, lists, buttons"}}],

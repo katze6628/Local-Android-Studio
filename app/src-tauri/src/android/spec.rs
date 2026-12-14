@@ -746,7 +746,9 @@ pub fn guess_glyph(t: &str) -> &'static str {
     let pairs = [("todo", "check"), ("to-do", "check"), ("task", "check"), ("habit", "check"), ("fitness", "bolt"), ("workout", "bolt"), ("sport", "bolt"),
         ("expense", "chart"), ("finance", "chart"), ("budget", "chart"), ("money", "chart"), ("dashboard", "chart"), ("shop", "cart"), ("commerce", "cart"),
         ("store", "cart"), ("chat", "chat"), ("message", "chat"), ("social", "chat"), ("note", "note"), ("journal", "note"), ("recipe", "heart"),
-        ("health", "heart"), ("music", "music"), ("weather", "sun"), ("calendar", "calendar"), ("event", "calendar"), ("home", "home")];
+        ("health", "heart"), ("music", "music"), ("weather", "sun"), ("calendar", "calendar"), ("event", "calendar"), ("home", "home"),
+        ("tic-tac-toe", "grid"), ("tictactoe", "grid"), ("noughts", "grid"), ("board game", "grid"),
+        ("dice", "dice"), ("random", "dice"), ("rock paper", "dice"), ("scissors", "dice"), ("coin", "dice"), ("game", "dice"), ("play", "dice")];
     pairs.iter().find(|(k, _)| t.contains(k)).map(|(_, v)| *v).unwrap_or("star")
 }
 
@@ -783,6 +785,18 @@ mod tests {
         let (s2, _) = normalize(&raw, &allow, "todo");
         assert_eq!(s2.permissions, vec!["android.permission.INTERNET"]);
         assert_eq!(s.icon_glyph, "check");
+    }
+
+    #[test]
+    fn games_get_distinctive_glyphs() {
+        // the launcher glyph should fit the app, so game apps don't all share the generic "star"
+        assert_eq!(guess_glyph("Tic-Tac-Toe"), "grid");
+        assert_eq!(guess_glyph("Rock Paper Scissors"), "dice");
+        assert_eq!(guess_glyph("Dice Roller"), "dice");
+        // every glyph guess_glyph can return must exist in the launcher glyph set
+        for name in ["grid", "dice", "star", "check", "chart", "cart", "dice"] {
+            assert!(crate::android::icons::GLYPHS.iter().any(|(g, _)| *g == name), "missing glyph {name}");
+        }
     }
 
     #[test]
